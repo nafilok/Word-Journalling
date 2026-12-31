@@ -158,11 +158,23 @@ class TestDatabaseSessionConfig(unittest.TestCase):
     def test_normalize_database_url_converts_postgres_scheme(self):
         self.assertEqual(
             db_session.normalize_database_url("postgres://u:p@host:5432/db"),
-            "postgresql://u:p@host:5432/db",
+            "postgresql+psycopg2://u:p@host:5432/db",
         )
         self.assertEqual(
             db_session.normalize_database_url("  postgresql://u:p@host:5432/db  "),
-            "postgresql://u:p@host:5432/db",
+            "postgresql+psycopg2://u:p@host:5432/db",
+        )
+        self.assertEqual(
+            db_session.normalize_database_url("postgresql+psycopg2://u:p@host:5432/db"),
+            "postgresql+psycopg2://u:p@host:5432/db",
+        )
+        self.assertEqual(
+            db_session.normalize_database_url("postgresql+psycopg://u:p@host:5432/db"),
+            "postgresql+psycopg://u:p@host:5432/db",
+        )
+        self.assertEqual(
+            db_session.normalize_database_url("sqlite:///./test.db"),
+            "sqlite:///./test.db",
         )
 
     def test_default_database_url_fixes_typo(self):
@@ -183,7 +195,7 @@ class TestDatabaseSessionConfig(unittest.TestCase):
             os.environ.pop("DB_STATEMENT_TIMEOUT_MS", None)
             db_session.build_engine("postgres://user:pass@localhost:5432/journal_db")
 
-        self.assertEqual(captured["url"], "postgresql://user:pass@localhost:5432/journal_db")
+        self.assertEqual(captured["url"], "postgresql+psycopg2://user:pass@localhost:5432/journal_db")
         kwargs = captured["kwargs"]
         self.assertEqual(kwargs["pool_size"], 5)
         self.assertEqual(kwargs["max_overflow"], 5)

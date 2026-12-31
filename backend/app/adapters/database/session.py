@@ -20,10 +20,17 @@ DEFAULT_PG_CONNECT_ARGS: dict[str, Any] = {
 
 
 def normalize_database_url(url: str) -> str:
-    """Normalize legacy postgres:// URLs for SQLAlchemy 2.x compatibility."""
+    """Normalize postgres:// and bare postgresql:// URLs to use psycopg2 explicitly.
+
+    SQLAlchemy 2.1 changed the default driver for bare `postgresql://` URLs from
+    `psycopg2` to `psycopg` (v3). Pinning `+psycopg2` keeps deployments using
+    `psycopg2-binary` compatible across both SQLAlchemy 2.0 and 2.1+.
+    """
     cleaned = url.strip()
     if cleaned.startswith("postgres://"):
-        return "postgresql://" + cleaned[len("postgres://"):]
+        return "postgresql+psycopg2://" + cleaned[len("postgres://"):]
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + cleaned[len("postgresql://"):]
     return cleaned
 
 
