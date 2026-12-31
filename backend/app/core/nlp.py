@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from datetime import datetime, timedelta, timezone, tzinfo as TzInfo
+from datetime import date, datetime, timedelta, timezone, tzinfo as TzInfo
 from typing import Any, Iterable, Optional
 
 from app.core.entities import VALID_EMOJIS
@@ -663,14 +663,14 @@ def _compute_dominant_emoji(
 def _classify_wellbeing_state(
     total_entries: int,
     avg_sentiment: float,
-    period_label: str,
+    period_phrase: str,
 ) -> dict[str, str]:
     if total_entries == 0:
         return {
             "label": "No Data Yet",
             "tone": "empty",
             "summary": (
-                f"Write your first journal entry from the past {period_label} "
+                f"Write your first journal entry for {period_phrase} "
                 "to unlock personalized mood, sentiment, and wellbeing insights."
             ),
         }
@@ -680,7 +680,7 @@ def _classify_wellbeing_state(
             "label": "Thriving",
             "tone": "positive",
             "summary": (
-                f"Your writing over the past {period_label} carries a strongly upbeat, "
+                f"Your writing across {period_phrase} carries a strongly upbeat, "
                 "resilient emotional tone."
             ),
         }
@@ -690,7 +690,7 @@ def _classify_wellbeing_state(
             "label": "Balanced",
             "tone": "neutral",
             "summary": (
-                f"Your entries over the past {period_label} reflect a steady, grounded "
+                f"Your entries across {period_phrase} reflect a steady, grounded "
                 "emotional balance."
             ),
         }
@@ -700,7 +700,7 @@ def _classify_wellbeing_state(
             "label": "Reflective",
             "tone": "neutral",
             "summary": (
-                f"Your writing over the past {period_label} leans quietly reflective, "
+                f"Your writing across {period_phrase} leans quietly reflective, "
                 "mixing thoughtful moments with minor stressors."
             ),
         }
@@ -709,7 +709,7 @@ def _classify_wellbeing_state(
         "label": "Needs Care",
         "tone": "caution",
         "summary": (
-            f"Your entries over the past {period_label} show heavier emotional weight. "
+            f"Your entries across {period_phrase} show heavier emotional weight. "
             "Consider slowing down, resting, or leaning on supportive routines."
         ),
     }
@@ -718,6 +718,7 @@ def _classify_wellbeing_state(
 def _build_insights(
     *,
     days: int,
+    is_custom: bool,
     total_entries: int,
     active_days: int,
     total_words: int,
@@ -732,9 +733,12 @@ def _build_insights(
     weather_correlations: list[dict[str, Any]],
     mood_distribution: dict[str, int],
 ) -> list[str]:
+    day_span_label = "1 day" if days == 1 else f"{days} days"
+    range_phrase = f"this {day_span_label} range" if is_custom else f"the last {day_span_label}"
+
     if total_entries == 0:
         return [
-            f"You have not logged any entries in the last {days} days yet — even a few sentences a day reveals meaningful patterns.",
+            f"You have not logged any entries in {range_phrase} yet — even a few sentences a day reveals meaningful patterns.",
             "Try tagging your entries and attaching local weather to discover which routines and conditions lift your mood.",
             "Consistency matters more than length; a short check-in builds momentum fast.",
         ]
@@ -743,7 +747,7 @@ def _build_insights(
 
     entry_word = "entry" if total_entries == 1 else "entries"
     insights.append(
-        f"You logged {total_entries} {entry_word} across {active_days} of the last {days} days, "
+        f"You logged {total_entries} {entry_word} across {active_days} of {range_phrase}, "
         f"writing {total_words:,} words total ({avg_words_per_entry:.1f} words per entry)."
     )
 
@@ -806,25 +810,50 @@ def _build_insights(
     return insights[:5]
 
 
+PRESET_PERIOD_DAYS: dict[str, tuple[int, str]] = {
+    "week": (7, "the past 7 days"),
+    "month": (30, "the past 30 days"),
+    "6months": (180, "the past 6 months"),
+    "year": (365, "the past 1 year"),
+}
+
+
 def build_wellbeing_analytics(
     entries: Iterable[Any],
     period: str = "week",
     tzinfo: TzInfo = timezone.utc,
     reference_dt: Optional[datetime] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
 ) -> dict[str, Any]:
     """
-    Build weekly (7-day) or monthly (30-day) wellbeing analytics in the user's
-    local timezone, comparing against the immediately preceding window.
+    Build wellbeing analytics for week (7d), month (30d), 6months (180d),
+    year (365d), or a custom date range in the user's local timezone,
+    comparing against the immediately preceding equal-length window.
     Computes sentiment on-the-fly for legacy entries where sentiment_score is None.
     """
-    effective_period = "month" if period == "month" else "week"
-    days = 30 if effective_period == "month" else 7
-    period_label = "30 days" if effective_period == "month" else "7 days"
-
     ref_utc = reference_dt or datetime.now(timezone.utc)
-    end_date = to_local_date(ref_utc, tzinfo)
-    start_date = end_date - timedelta(days=days - 1)
-    prev_end_date = start_date - timedelta(days=1)
+    today_local = to_local_date(ref_utc, tzinfo)
+
+    if period == "custom" and start_date is not None and end_date is not None:
+        effective_period = "custom"
+        resolved_start = start_date
+        resolved_end = end_date
+        if resolved_start > resolved_end:
+            raise ValueError("start_date must be on or before end_date.")
+        days = (resolved_end - resolved_start).days + 1
+        period_phrase = (
+            f"the selected date ({resolved_start.isoformat()})"
+            if days == 1
+            else f"the selected {days}-day range"
+        )
+    else:
+        effective_period = period if period in PRESET_PERIOD_DAYS else "week"
+        days, period_phrase = PRESET_PERIOD_DAYS[effective_period]
+        resolved_end = today_local
+        resolved_start = resolved_end - timedelta(days=days - 1)
+
+    prev_end_date = resolved_start - timedelta(days=1)
     prev_start_date = prev_end_date - timedelta(days=days - 1)
 
     current_records: list[dict[str, Any]] = []
@@ -838,7 +867,7 @@ def build_wellbeing_analytics(
         local_dt = to_local_datetime(created_at, tzinfo)
         local_day = local_dt.date()
 
-        in_current = start_date <= local_day <= end_date
+        in_current = resolved_start <= local_day <= resolved_end
         in_previous = prev_start_date <= local_day <= prev_end_date
         if not in_current and not in_previous:
             continue
@@ -973,7 +1002,7 @@ def build_wellbeing_analytics(
 
     daily_series: list[dict[str, Any]] = []
     for offset in range(days):
-        day_obj = start_date + timedelta(days=offset)
+        day_obj = resolved_start + timedelta(days=offset)
         day_key = day_obj.isoformat()
         bucket = day_buckets.get(day_key)
         if bucket is None:
@@ -1040,11 +1069,12 @@ def build_wellbeing_analytics(
     wellbeing_state = _classify_wellbeing_state(
         total_entries=total_entries,
         avg_sentiment=avg_sentiment,
-        period_label=period_label,
+        period_phrase=period_phrase,
     )
 
     insights = _build_insights(
         days=days,
+        is_custom=(effective_period == "custom"),
         total_entries=total_entries,
         active_days=active_days,
         total_words=total_words,
@@ -1063,8 +1093,8 @@ def build_wellbeing_analytics(
     return {
         "period": effective_period,
         "days": days,
-        "start_date": start_date.isoformat(),
-        "end_date": end_date.isoformat(),
+        "start_date": resolved_start.isoformat(),
+        "end_date": resolved_end.isoformat(),
         "total_entries": total_entries,
         "active_days": active_days,
         "total_words": total_words,

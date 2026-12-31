@@ -2,15 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  SENTIMENT_SCORE_BANDS,
+  WELLBEING_STATE_THRESHOLDS,
   buildSentimentChartPoints,
   buildWordActivityBars,
   formatSentimentScore,
+  formatShortChartDate,
   formatWeatherTemp,
+  getAnalyticsPeriodLabel,
   getSentimentBadgeMeta,
   getTrendBadgeMeta,
   getWeatherIcon,
   getWellbeingStateStyle,
 } from "../src/lib/analytics.ts";
+import {
+  fetchCurrentWeatherWithFallback,
+  mapWmoWeatherCode,
+} from "../src/lib/weather.ts";
 
 test("formatSentimentScore handles positive, negative, zero, clamping, and nullish values", () => {
   assert.equal(formatSentimentScore(0.456), "+0.46");
@@ -153,4 +161,98 @@ test("buildWordActivityBars handles empty series, zero days, minimum bar height,
     Number((chart.bars[2].y + chart.bars[2].barHeight).toFixed(2)),
     chart.baselineY
   );
+});
+
+test("long ranges (180d & 365d), period labels, multi-year axis labels, and score guide constants", () => {
+  assert.equal(getAnalyticsPeriodLabel("week"), "last 7 days");
+  assert.equal(getAnalyticsPeriodLabel("month"), "last 30 days");
+  assert.equal(getAnalyticsPeriodLabel("6months"), "last 6 months");
+  assert.equal(getAnalyticsPeriodLabel("year"), "last 1 year");
+  assert.equal(getAnalyticsPeriodLabel("custom", 14), "selected 14-day range");
+  assert.equal(getAnalyticsPeriodLabel("custom", 1), "selected day");
+  assert.equal(formatShortChartDate("2026-01-15", true), "Jan 15 '26");
+
+  assert.equal(SENTIMENT_SCORE_BANDS.length, 3);
+  assert.equal(WELLBEING_STATE_THRESHOLDS.length, 4);
+
+  // Build 365-day multi-year series
+  const start = new Date(Date.UTC(2026, 0, 1));
+  const yearSeries = Array.from({ length: 365 }, (_, idx) => {
+    const d = new Date(start.getTime() + idx * 86_400_000);
+    const iso = d.toISOString().slice(0, 10);
+    return {
+      date: iso,
+      entry_count: idx % 10 === 0 ? 1 : 0,
+      word_count: idx % 10 === 0 ? 100 : 0,
+      avg_sentiment: idx % 10 === 0 ? 0.4 : null,
+      dominant_emoji: idx % 10 === 0 ? "happy" : null,
+    };
+  });
+
+  const barChart = buildWordActivityBars(yearSeries);
+  assert.equal(barChart.bars.length, 365);
+  assert.equal(barChart.xAxisLabels.length, 6);
+  // Bars stay crisp and finite on 365-day ranges
+  assert.ok(barChart.bars[0].barWidth <= 2);
+  assert.ok(barChart.bars.every((b) => Number.isFinite(b.x) && Number.isFinite(b.y)));
+
+  // Multi-year custom range shows year suffix in axis labels
+  const crossYear = [
+    { date: "2025-12-28", entry_count: 1, word_count: 50, avg_sentiment: 0.2, dominant_emoji: "happy" },
+    { date: "2026-01-03", entry_count: 1, word_count: 80, avg_sentiment: 0.6, dominant_emoji: "happy" },
+  ];
+  const crossChart = buildSentimentChartPoints(crossYear);
+  assert.equal(crossChart.xAxisLabels[0].label, "Dec 28 '25");
+  assert.equal(crossChart.xAxisLabels[1].label, "Jan 3 '26");
+});
+
+test("fetchCurrentWeatherWithFallback falls back to direct Open-Meteo on backend 503 and rethrows 401", async () => {
+  assert.equal(mapWmoWeatherCode(0), "Clear");
+  assert.equal(mapWmoWeatherCode(61), "Rain");
+  assert.equal(mapWmoWeatherCode(95), "Thunderstorm");
+
+  const originalFetch = globalThis.fetch;
+  const calledUrls = [];
+
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    calledUrls.push(url);
+    return new Response(
+      JSON.stringify({ current: { temperature_2m: 28.44, weather_code: 2 } }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  try {
+    const result = await fetchCurrentWeatherWithFallback(
+      -6.2,
+      106.8,
+      async () => {
+        const err = new Error("Upstream unavailable");
+        err.status = 503;
+        throw err;
+      }
+    );
+    assert.deepEqual(result, {
+      condition: "Partly Cloudy",
+      temperature_c: 28.4,
+      weather_code: 2,
+    });
+    assert.equal(calledUrls.length, 1);
+    assert.match(calledUrls[0], /api\.open-meteo\.com/);
+
+    // 401 must NOT trigger Open-Meteo fallback
+    await assert.rejects(
+      () =>
+        fetchCurrentWeatherWithFallback(-6.2, 106.8, async () => {
+          const err = new Error("Unauthorized");
+          err.status = 401;
+          throw err;
+        }),
+      (err) => err && err.status === 401
+    );
+    assert.equal(calledUrls.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

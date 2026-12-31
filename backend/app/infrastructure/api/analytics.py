@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -10,13 +10,14 @@ from sqlalchemy.orm import Session
 from app.adapters.database.repository import JournalRepository
 from app.adapters.database.session import get_db
 from app.adapters.weather_client import WeatherClient, WeatherServiceError
-from app.core.nlp import build_wellbeing_analytics
+from app.core.nlp import PRESET_PERIOD_DAYS, build_wellbeing_analytics
 from app.core.timezones import local_date_bounds_utc, resolve_timezone, to_local_date
 from app.infrastructure.api.auth import UserResponse, get_current_user
 
 router = APIRouter(prefix="/api", tags=["Analytics & Weather"])
 
-PeriodLiteral = Literal["week", "month"]
+PeriodLiteral = Literal["week", "month", "6months", "year", "custom"]
+MAX_CUSTOM_RANGE_DAYS = 731
 TrendDirectionLiteral = Literal["improving", "steady", "declining", "insufficient_data"]
 WellbeingLabelLiteral = Literal[
     "Thriving", "Balanced", "Reflective", "Needs Care", "No Data Yet"
@@ -117,7 +118,14 @@ def get_weather_client() -> WeatherClient:
 @router.get("/analytics/summary", response_model=WellbeingAnalyticsResponse)
 def get_wellbeing_analytics_summary(
     period: PeriodLiteral = Query(
-        default="week", description="Analysis window: week (7d) or month (30d)"
+        default="week",
+        description="Analysis window: week (7d), month (30d), 6months (180d), year (365d), or custom",
+    ),
+    start_date: Optional[str] = Query(
+        default=None, description="Custom range start date (YYYY-MM-DD), required when period=custom"
+    ),
+    end_date: Optional[str] = Query(
+        default=None, description="Custom range end date (YYYY-MM-DD), required when period=custom"
     ),
     tz: Optional[str] = Query(default=None, description="IANA timezone name"),
     tz_offset: Optional[int] = Query(
@@ -126,16 +134,52 @@ def get_wellbeing_analytics_summary(
     current_user: UserResponse = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Compute weekly (7d) or monthly (30d) NLP & wellbeing analytics for the user."""
+    """Compute NLP & wellbeing analytics for preset or custom date windows."""
     user_tz = resolve_timezone(tz, tz_offset)
     now_utc = datetime.now(timezone.utc)
     today_local = to_local_date(now_utc, user_tz)
-    days = 30 if period == "month" else 7
+
+    custom_start: Optional[date] = None
+    custom_end: Optional[date] = None
+
+    if period == "custom":
+        if not start_date or not end_date:
+            raise HTTPException(
+                status_code=422,
+                detail="Both start_date and end_date (YYYY-MM-DD) are required for custom range analytics.",
+            )
+        try:
+            custom_start = date.fromisoformat(start_date.strip())
+            custom_end = date.fromisoformat(end_date.strip())
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid date format. Please use YYYY-MM-DD for start_date and end_date.",
+            ) from exc
+
+        if custom_start > custom_end:
+            raise HTTPException(
+                status_code=422,
+                detail="Start date must be on or before end date.",
+            )
+
+        days = (custom_end - custom_start).days + 1
+        if days > MAX_CUSTOM_RANGE_DAYS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Custom range cannot exceed {MAX_CUSTOM_RANGE_DAYS} days.",
+            )
+
+        prev_start_local = custom_start - timedelta(days=days)
+        query_end_local = custom_end
+    else:
+        days, _ = PRESET_PERIOD_DAYS[period]
+        prev_start_local = today_local - timedelta(days=(days * 2) - 1)
+        query_end_local = today_local
 
     # Fetch both the previous and current equal-length local windows in one indexed query
-    prev_start_local = today_local - timedelta(days=(days * 2) - 1)
     start_utc, _ = local_date_bounds_utc(prev_start_local.isoformat(), user_tz)
-    _, end_utc = local_date_bounds_utc(today_local.isoformat(), user_tz)
+    _, end_utc = local_date_bounds_utc(query_end_local.isoformat(), user_tz)
 
     journal_repo = JournalRepository(db)
     entries = journal_repo.get_user_entries_full_in_range(
@@ -149,6 +193,8 @@ def get_wellbeing_analytics_summary(
         period=period,
         tzinfo=user_tz,
         reference_dt=now_utc,
+        start_date=custom_start,
+        end_date=custom_end,
     )
     return WellbeingAnalyticsResponse(**summary)
 

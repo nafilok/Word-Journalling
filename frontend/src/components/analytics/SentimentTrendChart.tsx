@@ -5,11 +5,14 @@ import type { AnalyticsPeriod, DailyAnalyticsPoint } from '@/types/analytics';
 import {
   buildSentimentChartPoints,
   formatSentimentScore,
+  getAnalyticsPeriodLabel,
 } from '@/lib/analytics';
 
 export interface SentimentTrendChartProps {
   dailySeries: DailyAnalyticsPoint[];
   period: AnalyticsPeriod;
+  days?: number;
+  onSelectDate?: (date: string) => void;
 }
 
 function getPointFillClass(emoji: string | null): string {
@@ -28,6 +31,8 @@ function getPointFillClass(emoji: string | null): string {
 export default function SentimentTrendChart({
   dailySeries,
   period,
+  days,
+  onSelectDate,
 }: SentimentTrendChartProps) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
@@ -36,6 +41,7 @@ export default function SentimentTrendChart({
   const bottomY = Number((chart.zeroY * 2 - chart.paddingY).toFixed(2));
   const activePoint =
     hoveredIndex !== null ? chart.points[hoveredIndex] ?? null : null;
+  const periodLabel = getAnalyticsPeriodLabel(period, days ?? dailySeries.length);
 
   return (
     <section className="bg-white dark:bg-slate-900 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col">
@@ -45,7 +51,7 @@ export default function SentimentTrendChart({
             Sentiment Trend
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Daily NLP sentiment score over the last {period === 'week' ? '7' : '30'} days (-1.0 to +1.0)
+            Daily NLP sentiment score over the {periodLabel} (-1.0 to +1.0)
           </p>
         </div>
 
@@ -67,10 +73,18 @@ export default function SentimentTrendChart({
                 {activePoint.wordCount}{' '}
                 {activePoint.wordCount === 1 ? 'word' : 'words'}
               </span>
+              {onSelectDate && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="underline">Click to view</span>
+                </>
+              )}
             </span>
           ) : (
             <span className="text-[11px] text-slate-400 dark:text-slate-500">
-              Hover or focus a point for details
+              {onSelectDate
+                ? 'Hover for details · click a point to view entries'
+                : 'Hover or focus a point for details'}
             </span>
           )}
         </div>
@@ -85,7 +99,7 @@ export default function SentimentTrendChart({
           <svg
             viewBox={`0 0 ${chart.width} ${chart.height}`}
             role="img"
-            aria-label={`Sentiment trend chart for the last ${period === 'week' ? '7' : '30'} days`}
+            aria-label={`Sentiment trend chart for the ${periodLabel}`}
             className="w-full h-auto min-w-[320px] select-none"
             onMouseLeave={() => setHoveredIndex(null)}
           >
@@ -190,10 +204,17 @@ export default function SentimentTrendChart({
                     fill="transparent"
                     tabIndex={0}
                     role="button"
-                    aria-label={`${pt.shortDate}: sentiment ${formatSentimentScore(pt.avgSentiment)}, ${pt.entryCount} ${pt.entryCount === 1 ? 'entry' : 'entries'}, ${pt.wordCount} ${pt.wordCount === 1 ? 'word' : 'words'}`}
+                    aria-label={`${pt.shortDate}: sentiment ${formatSentimentScore(pt.avgSentiment)}, ${pt.entryCount} ${pt.entryCount === 1 ? 'entry' : 'entries'}, ${pt.wordCount} ${pt.wordCount === 1 ? 'word' : 'words'}${onSelectDate ? '. Click to open entries for this date' : ''}`}
                     onMouseEnter={() => setHoveredIndex(idx)}
                     onFocus={() => setHoveredIndex(idx)}
                     onBlur={() => setHoveredIndex(null)}
+                    onClick={() => onSelectDate?.(pt.date)}
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === ' ') && onSelectDate) {
+                        e.preventDefault();
+                        onSelectDate(pt.date);
+                      }
+                    }}
                     className="cursor-pointer outline-none"
                   />
                 </g>

@@ -1,4 +1,5 @@
 import type {
+  AnalyticsPeriod,
   DailyAnalyticsPoint,
   SentimentLabel,
   TrendDirection,
@@ -11,18 +12,100 @@ const SHORT_MONTH_NAMES = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ] as const;
 
-export function formatShortChartDate(dateStr: string): string {
+export function formatShortChartDate(dateStr: string, includeYear = false): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
   if (!match) {
     return dateStr;
   }
+  const yearShort = match[1].slice(2);
   const monthIdx = Number.parseInt(match[2], 10) - 1;
   const day = Number.parseInt(match[3], 10);
   if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) {
     return dateStr;
   }
+  if (includeYear) {
+    return `${SHORT_MONTH_NAMES[monthIdx]} ${day} '${yearShort}`;
+  }
   return `${SHORT_MONTH_NAMES[monthIdx]} ${day}`;
 }
+
+export function getAnalyticsPeriodLabel(period: AnalyticsPeriod, days?: number): string {
+  switch (period) {
+    case 'week':
+      return 'last 7 days';
+    case 'month':
+      return 'last 30 days';
+    case '6months':
+      return 'last 6 months';
+    case 'year':
+      return 'last 1 year';
+    case 'custom':
+    default:
+      if (days === 1) return 'selected day';
+      return days ? `selected ${days}-day range` : 'selected range';
+  }
+}
+
+export interface SentimentScoreBand {
+  range: string;
+  label: string;
+  description: string;
+  badgeClass: string;
+}
+
+export const SENTIMENT_SCORE_BANDS: ReadonlyArray<SentimentScoreBand> = [
+  {
+    range: '+0.15 to +1.00',
+    label: 'Positive',
+    description:
+      'Upbeat, grateful, calm, or energized reflections. Scores above +0.50 indicate a strongly positive tone.',
+    badgeClass:
+      'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70',
+  },
+  {
+    range: '-0.14 to +0.14',
+    label: 'Neutral',
+    description:
+      'Balanced, reflective, or factual writing with a steady mix of feelings and low emotional charge.',
+    badgeClass:
+      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+  },
+  {
+    range: '-1.00 to -0.15',
+    label: 'Negative',
+    description:
+      'Stressed, tired, sad, or challenging days. Scores at or below -0.50 reflect heavier emotional weight.',
+    badgeClass:
+      'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70',
+  },
+];
+
+export const WELLBEING_STATE_THRESHOLDS: ReadonlyArray<{
+  range: string;
+  label: string;
+  toneClass: string;
+}> = [
+  {
+    range: '≥ +0.25',
+    label: 'Thriving',
+    toneClass: 'text-emerald-700 dark:text-emerald-300',
+  },
+  {
+    range: '0.00 to +0.24',
+    label: 'Balanced',
+    toneClass: 'text-indigo-700 dark:text-indigo-300',
+  },
+  {
+    range: '-0.24 to -0.01',
+    label: 'Reflective',
+    toneClass: 'text-slate-700 dark:text-slate-300',
+  },
+  {
+    range: '≤ -0.25',
+    label: 'Needs Care',
+    toneClass: 'text-amber-700 dark:text-amber-300',
+  },
+];
 
 export function formatSentimentScore(score: number | null | undefined): string {
   if (score === null || score === undefined || !Number.isFinite(score)) {
@@ -242,10 +325,13 @@ function buildSampledXAxisLabels(
 ): ChartAxisLabel[] {
   const n = dailySeries.length;
   if (n === 0) return [];
+  const spansMultipleYears =
+    n > 1 && dailySeries[0].date.slice(0, 4) !== dailySeries[n - 1].date.slice(0, 4);
+
   if (n <= 7) {
     return dailySeries.map((day, idx) => ({
       x: getX(idx),
-      label: formatShortChartDate(day.date),
+      label: formatShortChartDate(day.date, spansMultipleYears),
     }));
   }
 
@@ -260,7 +346,7 @@ function buildSampledXAxisLabels(
     .sort((a, b) => a - b)
     .map((idx) => ({
       x: getX(idx),
-      label: formatShortChartDate(dailySeries[idx].date),
+      label: formatShortChartDate(dailySeries[idx].date, spansMultipleYears),
     }));
 }
 
@@ -363,6 +449,7 @@ export interface WordActivityBar {
   barWidth: number;
   barHeight: number;
   centerX: number;
+  slotWidth: number;
 }
 
 export interface WordActivityGeometry {
@@ -416,7 +503,13 @@ export function buildWordActivityBars(
   );
   const scaleMax = Math.max(10, rawMax);
   const slotWidth = innerWidth / dailySeries.length;
-  const barWidth = Number(Math.max(4, Math.min(34, slotWidth * 0.64)).toFixed(2));
+  const barWidth = Number(
+    (dailySeries.length <= 45
+      ? Math.max(4, Math.min(34, slotWidth * 0.64))
+      : Math.max(1.5, Math.min(10, slotWidth * 0.8))
+    ).toFixed(2)
+  );
+  const roundedSlotWidth = Number(slotWidth.toFixed(2));
 
   const getCenterX = (index: number): number =>
     Number((paddingX + slotWidth * index + slotWidth / 2).toFixed(2));
@@ -442,6 +535,7 @@ export function buildWordActivityBars(
       barWidth,
       barHeight,
       centerX,
+      slotWidth: roundedSlotWidth,
     };
   });
 

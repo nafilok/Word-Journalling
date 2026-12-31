@@ -21,6 +21,7 @@ import {
   formatLocalDateParts,
 } from '@/lib/journal';
 import { formatWeatherTemp, getWeatherIcon } from '@/lib/analytics';
+import { fetchCurrentWeatherWithFallback } from '@/lib/weather';
 import type { UserProfile } from '@/types/auth';
 import type { WeatherCurrentResponse } from '@/types/analytics';
 import type {
@@ -586,9 +587,16 @@ export default function JournalDashboardPage() {
         try {
           const lat = Number(position.coords.latitude.toFixed(4));
           const lon = Number(position.coords.longitude.toFixed(4));
-          const weather = await apiFetch<WeatherCurrentResponse>(
-            `/api/weather/current?lat=${lat}&lon=${lon}`,
-            { retry: false, timeoutMs: 10_000, signal: controller.signal }
+          const weather = await fetchCurrentWeatherWithFallback(
+            lat,
+            lon,
+            (endpoint, sig) =>
+              apiFetch<WeatherCurrentResponse>(endpoint, {
+                retry: false,
+                timeoutMs: 12_000,
+                signal: sig,
+              }),
+            controller.signal
           );
           if (!isMountedRef.current || controller.signal.aborted) return;
           userEditedComposerRef.current = true;

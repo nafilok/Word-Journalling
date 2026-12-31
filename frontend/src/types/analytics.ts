@@ -1,6 +1,6 @@
 import type { EmojiType, MoodCounts, SentimentLabel, TagSummary } from './journal';
 
-export type AnalyticsPeriod = 'week' | 'month';
+export type AnalyticsPeriod = 'week' | 'month' | '6months' | 'year' | 'custom';
 export type TrendDirection = 'improving' | 'steady' | 'declining' | 'insufficient_data';
 export type WellbeingTone = 'positive' | 'neutral' | 'caution' | 'empty';
 export type WritingTimeWindow = 'morning' | 'afternoon' | 'evening' | 'night';

@@ -529,7 +529,7 @@ class TestAnalyticsAndWeatherEndpoints(unittest.TestCase):
             main_module.app,
             "GET",
             "/api/analytics/summary",
-            params={"period": "year"},
+            params={"period": "decade"},
             headers=self._auth_headers(self.alice_token),
         )
         self.assertEqual(code, 422)
@@ -670,6 +670,127 @@ class TestAnalyticsAndWeatherEndpoints(unittest.TestCase):
         self.assertEqual(code, 503)
         self.assertEqual(headers.get("access-control-allow-origin"), PROD_ORIGIN)
         self.assertIn("detail", json.loads(body))
+
+    def test_analytics_long_ranges_and_custom_date_range(self):
+        # Create one entry today
+        code, _, _ = run_request(
+            main_module.app,
+            "POST",
+            "/api/entries",
+            headers=self._auth_headers(self.alice_token),
+            json_body={
+                "title": "Long Range Check",
+                "content": "Feeling calm, grateful, and optimistic for the year ahead.",
+                "emoji": "happy",
+                "tags": ["annual"],
+            },
+        )
+        self.assertEqual(code, 201)
+
+        # Last 6 months -> 180 days
+        code, _, body = run_request(
+            main_module.app,
+            "GET",
+            "/api/analytics/summary",
+            params={"period": "6months", "tz_offset": 420},
+            headers=self._auth_headers(self.alice_token),
+        )
+        self.assertEqual(code, 200)
+        six_m = json.loads(body)
+        self.assertEqual(six_m["period"], "6months")
+        self.assertEqual(six_m["days"], 180)
+        self.assertEqual(len(six_m["daily_series"]), 180)
+        self.assertEqual(six_m["total_entries"], 1)
+
+        # Last 1 year -> 365 days
+        code, _, body = run_request(
+            main_module.app,
+            "GET",
+            "/api/analytics/summary",
+            params={"period": "year", "tz_offset": 420},
+            headers=self._auth_headers(self.alice_token),
+        )
+        self.assertEqual(code, 200)
+        one_y = json.loads(body)
+        self.assertEqual(one_y["period"], "year")
+        self.assertEqual(one_y["days"], 365)
+        self.assertEqual(len(one_y["daily_series"]), 365)
+        self.assertEqual(one_y["total_entries"], 1)
+
+        # Custom range -> exact dates
+        code, _, body = run_request(
+            main_module.app,
+            "GET",
+            "/api/analytics/summary",
+            params={
+                "period": "custom",
+                "start_date": "2026-12-01",
+                "end_date": "2026-12-10",
+                "tz_offset": 0,
+            },
+            headers=self._auth_headers(self.alice_token),
+        )
+        self.assertEqual(code, 200)
+        custom = json.loads(body)
+        self.assertEqual(custom["period"], "custom")
+        self.assertEqual(custom["days"], 10)
+        self.assertEqual(custom["start_date"], "2026-12-01")
+        self.assertEqual(custom["end_date"], "2026-12-10")
+        self.assertEqual(len(custom["daily_series"]), 10)
+
+        # Custom range validation errors -> 422
+        for bad_params in (
+            {"period": "custom"},
+            {"period": "custom", "start_date": "2026-12-20", "end_date": "2026-12-10"},
+            {"period": "custom", "start_date": "not-a-date", "end_date": "2026-12-10"},
+            {"period": "custom", "start_date": "2023-01-01", "end_date": "2026-12-31"},
+        ):
+            code, _, _ = run_request(
+                main_module.app,
+                "GET",
+                "/api/analytics/summary",
+                params=bad_params,
+                headers=self._auth_headers(self.alice_token),
+            )
+            self.assertEqual(code, 422)
+
+    def test_weather_client_met_no_fallback_and_cache(self):
+        from app.adapters.weather_client import clear_weather_cache
+
+        clear_weather_cache()
+        calls: list[str] = []
+
+        def fallback_fetcher(url: str, _timeout: float):
+            calls.append(url)
+            if "open-meteo.com" in url:
+                raise TimeoutError("open-meteo rate limited")
+            return {
+                "properties": {
+                    "timeseries": [
+                        {
+                            "data": {
+                                "instant": {"details": {"air_temperature": 27.6}},
+                                "next_1_hours": {"summary": {"symbol_code": "heavyrain"}},
+                            }
+                        }
+                    ]
+                }
+            }
+
+        client = WeatherClient(
+            fetcher=fallback_fetcher,
+            use_cache=True,
+            enable_fallback=True,
+        )
+        first = client.get_current_weather(-6.2088, 106.8456)
+        self.assertEqual(first, {"condition": "Rain", "temperature_c": 27.6, "weather_code": 61})
+        self.assertEqual(len(calls), 2)
+
+        # Second call in same area hits cache without extra HTTP calls
+        second = client.get_current_weather(-6.2088, 106.8456)
+        self.assertEqual(second, first)
+        self.assertEqual(len(calls), 2)
+        clear_weather_cache()
 
 
 if __name__ == "__main__":

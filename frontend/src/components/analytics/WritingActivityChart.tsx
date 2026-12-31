@@ -11,6 +11,7 @@ import { buildWordActivityBars } from '@/lib/analytics';
 export interface WritingActivityChartProps {
   dailySeries: DailyAnalyticsPoint[];
   writingTime: WritingTimeBreakdown;
+  onSelectDate?: (date: string) => void;
 }
 
 const TIME_WINDOWS: ReadonlyArray<{
@@ -28,6 +29,7 @@ const TIME_WINDOWS: ReadonlyArray<{
 export default function WritingActivityChart({
   dailySeries,
   writingTime,
+  onSelectDate,
 }: WritingActivityChartProps) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
@@ -69,10 +71,18 @@ export default function WritingActivityChart({
                   {activeBar.entryCount}{' '}
                   {activeBar.entryCount === 1 ? 'entry' : 'entries'}
                 </span>
+                {onSelectDate && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="underline">Click to view</span>
+                  </>
+                )}
               </span>
             ) : (
               <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                Hover or focus a bar for details
+                {onSelectDate
+                  ? 'Hover for details · click a bar to view entries'
+                  : 'Hover or focus a bar for details'}
               </span>
             )}
           </div>
@@ -175,17 +185,24 @@ export default function WritingActivityChart({
                     )}
                     {/* Full-column invisible interactive hit region */}
                     <rect
-                      x={bar.x - 2}
+                      x={Number((bar.centerX - Math.max(bar.barWidth + 2, bar.slotWidth) / 2).toFixed(2))}
                       y={chart.paddingTop}
-                      width={bar.barWidth + 4}
+                      width={Number(Math.max(bar.barWidth + 2, bar.slotWidth).toFixed(2))}
                       height={chart.baselineY - chart.paddingTop}
                       fill="transparent"
                       tabIndex={0}
                       role="button"
-                      aria-label={`${bar.shortDate}: ${bar.wordCount} ${bar.wordCount === 1 ? 'word' : 'words'}, ${bar.entryCount} ${bar.entryCount === 1 ? 'entry' : 'entries'}`}
+                      aria-label={`${bar.shortDate}: ${bar.wordCount} ${bar.wordCount === 1 ? 'word' : 'words'}, ${bar.entryCount} ${bar.entryCount === 1 ? 'entry' : 'entries'}${onSelectDate ? '. Click to open entries for this date' : ''}`}
                       onMouseEnter={() => setHoveredIdx(idx)}
                       onFocus={() => setHoveredIdx(idx)}
                       onBlur={() => setHoveredIdx(null)}
+                      onClick={() => onSelectDate?.(bar.date)}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && onSelectDate) {
+                          e.preventDefault();
+                          onSelectDate(bar.date);
+                        }
+                      }}
                       className="cursor-pointer outline-none"
                     />
                   </g>

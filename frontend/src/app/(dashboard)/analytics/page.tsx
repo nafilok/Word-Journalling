@@ -17,10 +17,13 @@ import {
 } from '@/lib/journal';
 import {
   formatSentimentScore,
+  getAnalyticsPeriodLabel,
   getSentimentBadgeMeta,
   getTrendBadgeMeta,
   getWeatherIcon,
   getWellbeingStateStyle,
+  SENTIMENT_SCORE_BANDS,
+  WELLBEING_STATE_THRESHOLDS,
 } from '@/lib/analytics';
 import type { UserProfile } from '@/types/auth';
 import type {
@@ -32,13 +35,58 @@ import AccountSettingsModal from '@/components/account/AccountSettingsModal';
 import SentimentTrendChart from '@/components/analytics/SentimentTrendChart';
 import WritingActivityChart from '@/components/analytics/WritingActivityChart';
 
-function buildSummaryEndpoint(period: AnalyticsPeriod): string {
+const MAX_CUSTOM_RANGE_DAYS = 731;
+
+function toLocalIsoDate(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function getDefaultCustomRange(): { start: string; end: string } {
+  const end = new Date();
+  const start = new Date(end);
+  start.setDate(start.getDate() - 29);
+  return {
+    start: toLocalIsoDate(start),
+    end: toLocalIsoDate(end),
+  };
+}
+
+function countInclusiveDays(startStr: string, endStr: string): number | null {
+  const startMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startStr);
+  const endMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(endStr);
+  if (!startMatch || !endMatch) return null;
+  const startMs = Date.UTC(
+    Number(startMatch[1]),
+    Number(startMatch[2]) - 1,
+    Number(startMatch[3])
+  );
+  const endMs = Date.UTC(
+    Number(endMatch[1]),
+    Number(endMatch[2]) - 1,
+    Number(endMatch[3])
+  );
+  if (endMs < startMs) return -1;
+  return Math.round((endMs - startMs) / 86_400_000) + 1;
+}
+
+function buildSummaryEndpoint(
+  period: AnalyticsPeriod,
+  customStart?: string,
+  customEnd?: string
+): string {
   const { tz, tz_offset } = getClientTimezoneParams();
   const params = new URLSearchParams({
     period,
     tz,
     tz_offset: String(tz_offset),
   });
+  if (period === 'custom' && customStart && customEnd) {
+    params.set('start_date', customStart);
+    params.set('end_date', customEnd);
+  }
   return `/api/analytics/summary?${params.toString()}`;
 }
 
@@ -54,6 +102,12 @@ export default function AnalyticsPage() {
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
 
   const [period, setPeriod] = useState<AnalyticsPeriod>('week');
+  const [customStartInput, setCustomStartInput] = useState<string>(() => getDefaultCustomRange().start);
+  const [customEndInput, setCustomEndInput] = useState<string>(() => getDefaultCustomRange().end);
+  const [appliedCustomRange, setAppliedCustomRange] = useState<{ start: string; end: string }>(() =>
+    getDefaultCustomRange()
+  );
+  const [customRangeError, setCustomRangeError] = useState('');
   const [retryNonce, setRetryNonce] = useState(0);
   const [analytics, setAnalytics] = useState<WellbeingAnalyticsResponse | null>(null);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
@@ -99,8 +153,11 @@ export default function AnalyticsPage() {
     };
   }, [router, handleUnauthorized]);
 
-  // 2. Load weekly or monthly wellbeing analytics
-  const activeRequestKey = `${period}-${retryNonce}`;
+  // 2. Load wellbeing analytics for selected preset or custom range
+  const activeRequestKey =
+    period === 'custom'
+      ? `custom-${appliedCustomRange.start}-${appliedCustomRange.end}-${retryNonce}`
+      : `${period}-${retryNonce}`;
 
   useEffect(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
@@ -111,7 +168,11 @@ export default function AnalyticsPage() {
     const loadSummary = async () => {
       try {
         const summary = await apiFetch<WellbeingAnalyticsResponse>(
-          buildSummaryEndpoint(period),
+          buildSummaryEndpoint(
+            period,
+            appliedCustomRange.start,
+            appliedCustomRange.end
+          ),
           { signal: controller.signal }
         );
 
@@ -142,7 +203,33 @@ export default function AnalyticsPage() {
     return () => {
       controller.abort();
     };
-  }, [period, activeRequestKey, handleUnauthorized]);
+  }, [period, appliedCustomRange.start, appliedCustomRange.end, activeRequestKey, handleUnauthorized]);
+
+  const handleApplyCustomRange = (e: React.FormEvent) => {
+    e.preventDefault();
+    const span = countInclusiveDays(customStartInput, customEndInput);
+    if (span === null) {
+      setCustomRangeError('Please select both a valid start and end date.');
+      return;
+    }
+    if (span < 1) {
+      setCustomRangeError('Start date must be on or before end date.');
+      return;
+    }
+    if (span > MAX_CUSTOM_RANGE_DAYS) {
+      setCustomRangeError(`Custom range cannot exceed ${MAX_CUSTOM_RANGE_DAYS} days.`);
+      return;
+    }
+    setCustomRangeError('');
+    setAppliedCustomRange({ start: customStartInput, end: customEndInput });
+  };
+
+  const handleOpenJournalDate = useCallback(
+    (dateStr: string) => {
+      router.push(`/journal?date=${encodeURIComponent(dateStr)}`);
+    },
+    [router]
+  );
 
   const handleLogout = async () => {
     await logoutSession();
@@ -194,42 +281,87 @@ export default function AnalyticsPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-3 self-start sm:self-auto">
-            {isRefreshing && (
-              <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
-                Updating...
-              </span>
-            )}
-            <div
-              role="group"
-              aria-label="Analytics time period"
-              className="inline-flex items-center p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs"
-            >
-              <button
-                type="button"
-                aria-pressed={period === 'week'}
-                onClick={() => setPeriod('week')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-                  period === 'week'
-                    ? 'bg-indigo-600 dark:bg-indigo-500 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
+          <div className="flex flex-col items-start sm:items-end gap-2 self-start sm:self-auto">
+            <div className="flex items-center gap-3">
+              {isRefreshing && (
+                <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                  Updating...
+                </span>
+              )}
+              <div
+                role="group"
+                aria-label="Analytics time period"
+                className="inline-flex flex-wrap items-center p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs gap-0.5"
               >
-                Last 7 Days
-              </button>
-              <button
-                type="button"
-                aria-pressed={period === 'month'}
-                onClick={() => setPeriod('month')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-                  period === 'month'
-                    ? 'bg-indigo-600 dark:bg-indigo-500 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                Last 30 Days
-              </button>
+                {(
+                  [
+                    { id: 'week', label: 'Last 7 Days' },
+                    { id: 'month', label: 'Last 30 Days' },
+                    { id: '6months', label: 'Last 6 Months' },
+                    { id: 'year', label: 'Last 1 Year' },
+                    { id: 'custom', label: 'Custom' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={period === opt.id}
+                    onClick={() => {
+                      setCustomRangeError('');
+                      setPeriod(opt.id);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                      period === opt.id
+                        ? 'bg-indigo-600 dark:bg-indigo-500 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
+
+            {period === 'custom' && (
+              <form
+                onSubmit={handleApplyCustomRange}
+                className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs"
+              >
+                <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                  <span className="font-medium">From</span>
+                  <input
+                    type="date"
+                    value={customStartInput}
+                    max={customEndInput || undefined}
+                    onChange={(e) => setCustomStartInput(e.target.value)}
+                    aria-label="Custom range start date"
+                    className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                  <span className="font-medium">To</span>
+                  <input
+                    type="date"
+                    value={customEndInput}
+                    min={customStartInput || undefined}
+                    onChange={(e) => setCustomEndInput(e.target.value)}
+                    aria-label="Custom range end date"
+                    className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-400 text-white text-xs font-semibold transition"
+                >
+                  Apply
+                </button>
+                {customRangeError && (
+                  <span className="w-full text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                    {customRangeError}
+                  </span>
+                )}
+              </form>
+            )}
           </div>
         </div>
 
@@ -278,7 +410,7 @@ export default function AnalyticsPage() {
                 {analytics.wellbeing_state.label || 'No Data Yet'}
               </span>
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 pt-1">
-                No entries in the last {analytics.days} days
+                No entries in the {getAnalyticsPeriodLabel(analytics.period, analytics.days)}
               </h2>
               <p className="text-sm text-slate-500 dark:text-slate-400">
                 {analytics.wellbeing_state.summary ||
@@ -347,7 +479,7 @@ export default function AnalyticsPage() {
                     {analytics.total_entries}
                   </p>
                   <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
-                    in last {analytics.days} days
+                    in {getAnalyticsPeriodLabel(analytics.period, analytics.days)}
                   </p>
                 </div>
 
@@ -421,10 +553,13 @@ export default function AnalyticsPage() {
               <SentimentTrendChart
                 dailySeries={analytics.daily_series}
                 period={analytics.period}
+                days={analytics.days}
+                onSelectDate={handleOpenJournalDate}
               />
               <WritingActivityChart
                 dailySeries={analytics.daily_series}
                 writingTime={analytics.writing_time_breakdown}
+                onSelectDate={handleOpenJournalDate}
               />
             </div>
 
@@ -536,6 +671,57 @@ export default function AnalyticsPage() {
                       </div>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Sentiment Score Scale Guide */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    What Sentiment Scores Mean (-1.00 to +1.00)
+                  </h3>
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                    Blends language tone (EN &amp; ID) with your selected mood
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {SENTIMENT_SCORE_BANDS.map((band) => (
+                    <div
+                      key={band.label}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-semibold ${band.badgeClass}`}
+                        >
+                          {band.label}
+                        </span>
+                        <span className="text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300">
+                          {band.range}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {band.description}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    Overall Wellbeing State:
+                  </span>
+                  {WELLBEING_STATE_THRESHOLDS.map((item) => (
+                    <span key={item.label} className="inline-flex items-center gap-1">
+                      <span className={`font-semibold ${item.toneClass}`}>
+                        {item.label}
+                      </span>
+                      <span className="font-mono text-slate-400 dark:text-slate-500">
+                        ({item.range})
+                      </span>
+                    </span>
+                  ))}
                 </div>
               </div>
             </section>
