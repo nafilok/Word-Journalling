@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, JSON, String, Text
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -44,6 +44,10 @@ class JournalEntryModel(Base):
     emoji = Column(String(20), nullable=True, default="happy")
     tags = Column(JSON, nullable=False, default=list)
     word_count = Column(Integer, nullable=False, default=0)
+    sentiment_score = Column(Float, nullable=True)
+    sentiment_label = Column(String(20), nullable=True)
+    weather_condition = Column(String(50), nullable=True)
+    weather_temp_c = Column(Float, nullable=True)
     created_at = Column(DateTime, default=utc_now_naive, nullable=False, index=True)
     updated_at = Column(
         DateTime,

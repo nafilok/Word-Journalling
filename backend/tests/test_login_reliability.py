@@ -693,6 +693,10 @@ class TestImportAndStartupResilience(unittest.TestCase):
             {"name": "emoji"},
             {"name": "title"},
             {"name": "tags"},
+            {"name": "sentiment_score"},
+            {"name": "sentiment_label"},
+            {"name": "weather_condition"},
+            {"name": "weather_temp_c"},
         ]
         fake_inspector.get_indexes.return_value = [
             {"name": "ix_entries_user_id_created_at"}

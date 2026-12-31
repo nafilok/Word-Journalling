@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Image from 'next/image';
 import {
   ApiError,
   apiDownload,
@@ -12,13 +11,16 @@ import {
   isAbortError,
 } from '@/lib/api';
 import {
+  DRAFT_STORAGE_KEY,
   MOOD_OPTIONS,
   addUniqueTags,
   countWords,
   formatCalendarDateLabel,
   formatLocalDateParts,
 } from '@/lib/journal';
+import { formatWeatherTemp, getWeatherIcon } from '@/lib/analytics';
 import type { UserProfile } from '@/types/auth';
+import type { WeatherCurrentResponse } from '@/types/analytics';
 import type {
   CalendarDaySummary,
   EmojiType,
@@ -30,22 +32,24 @@ import type {
   TagListResponse,
   TagSummary,
 } from '@/types/journal';
+import DashboardHeader from '@/components/layout/DashboardHeader';
 import JournalCalendar from '@/components/journal/JournalCalendar';
 import EntryCard from '@/components/journal/EntryCard';
 import WritingPrompts from '@/components/journal/WritingPrompts';
 import TagInput from '@/components/journal/TagInput';
-import ThemeToggle from '@/components/theme/ThemeToggle';
 import AccountSettingsModal from '@/components/account/AccountSettingsModal';
 
 const PAGE_LIMIT = 10;
 const SEARCH_DEBOUNCE_MS = 300;
-const DRAFT_STORAGE_KEY = 'word_journaling_draft_v1';
+const DATE_PARAM_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 interface SavedDraft {
   title: string;
   content: string;
   emoji: EmojiType;
   tags: string[];
+  weatherCondition?: string | null;
+  weatherTempC?: number | null;
 }
 
 function isValidEmoji(val: unknown): val is EmojiType {
@@ -73,6 +77,7 @@ export default function JournalDashboardPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [hasReachedEnd, setHasReachedEnd] = useState(false);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
+  const [urlSynced, setUrlSynced] = useState(false);
   const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
@@ -86,12 +91,16 @@ export default function JournalDashboardPage() {
   });
   const [loadedCalendarKey, setLoadedCalendarKey] = useState<string | null>(null);
 
-  // Composer & Draft Auto-save
+  // Composer, Weather & Draft Auto-save
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [selectedEmoji, setSelectedEmoji] = useState<EmojiType>('happy');
   const [composerTags, setComposerTags] = useState<string[]>([]);
   const [composerTagInput, setComposerTagInput] = useState('');
+  const [weatherCondition, setWeatherCondition] = useState<string | null>(null);
+  const [weatherTempC, setWeatherTempC] = useState<number | null>(null);
+  const [isFetchingWeather, setIsFetchingWeather] = useState(false);
+  const [weatherNotice, setWeatherNotice] = useState('');
   const [draftSaved, setDraftSaved] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -113,6 +122,16 @@ export default function JournalDashboardPage() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const entriesRequestVersionRef = useRef(0);
+  const weatherAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      weatherAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleUnauthorized = useCallback(() => {
     try {
@@ -181,11 +200,40 @@ export default function JournalDashboardPage() {
     };
   }, [exportMenuOpen]);
 
-  // Restore saved draft from localStorage once after mount (avoids SSR hydration mismatch)
+  // Restore saved draft & initial URL deep-link filters (?q=...&tag=...) safely post-hydration
   useEffect(() => {
     let active = true;
     void Promise.resolve().then(() => {
       if (!active) return;
+
+      // Read deep-link query params from Analytics links (/journal?q=... or /journal?tag=...)
+      try {
+        const searchParams = new URLSearchParams(window.location.search);
+        const qParam = searchParams.get('q')?.trim();
+        const tagParam = searchParams.get('tag')?.trim();
+        const emojiParam = searchParams.get('emoji')?.trim();
+        const dateParam = searchParams.get('date')?.trim();
+
+        if (qParam) {
+          setSearchInput(qParam);
+          setDebouncedQuery(qParam);
+        }
+        if (tagParam) {
+          setTagFilter(tagParam.toLowerCase());
+        }
+        if (isValidEmoji(emojiParam)) {
+          setMoodFilter(emojiParam);
+        }
+        if (dateParam && DATE_PARAM_RE.test(dateParam)) {
+          setSelectedDate(dateParam);
+        }
+      } catch {
+        // Ignore URL parsing issues
+      } finally {
+        setUrlSynced(true);
+      }
+
+      // Restore unsaved composer draft from localStorage
       try {
         const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
         if (raw && !userEditedComposerRef.current) {
@@ -198,12 +246,22 @@ export default function JournalDashboardPage() {
           const restoredTags = Array.isArray(parsed.tags)
             ? parsed.tags.filter((t): t is string => typeof t === 'string')
             : [];
+          const restoredWeather =
+            typeof parsed.weatherCondition === 'string' && parsed.weatherCondition.trim()
+              ? parsed.weatherCondition.trim()
+              : null;
+          const restoredTemp =
+            typeof parsed.weatherTempC === 'number' && Number.isFinite(parsed.weatherTempC)
+              ? parsed.weatherTempC
+              : null;
 
-          if (restoredTitle || restoredContent || restoredTags.length > 0) {
+          if (restoredTitle || restoredContent || restoredTags.length > 0 || restoredWeather) {
             setTitle(restoredTitle);
             setContent(restoredContent);
             setSelectedEmoji(restoredEmoji);
             setComposerTags(restoredTags);
+            setWeatherCondition(restoredWeather);
+            setWeatherTempC(restoredTemp);
             setDraftSaved(true);
           }
         }
@@ -223,7 +281,7 @@ export default function JournalDashboardPage() {
     if (!draftHydratedRef.current) return;
 
     const hasDraft = Boolean(
-      title.trim() || content.trim() || composerTags.length > 0
+      title.trim() || content.trim() || composerTags.length > 0 || weatherCondition
     );
 
     try {
@@ -233,6 +291,8 @@ export default function JournalDashboardPage() {
           content,
           emoji: selectedEmoji,
           tags: composerTags,
+          weatherCondition,
+          weatherTempC,
         };
         localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draftPayload));
       } else {
@@ -247,7 +307,7 @@ export default function JournalDashboardPage() {
     }, 150);
 
     return () => clearTimeout(timer);
-  }, [title, content, selectedEmoji, composerTags]);
+  }, [title, content, selectedEmoji, composerTags, weatherCondition, weatherTempC]);
 
   // Refresh stats, tags, and current calendar month in parallel
   const refreshMetadata = useCallback(
@@ -289,7 +349,7 @@ export default function JournalDashboardPage() {
     [calendarMonth, handleUnauthorized]
   );
 
-  // 1. Auth guard & initial profile + stats + tags fetch
+  // 1. Auth guard, prefetch Analytics, & initial profile + stats + tags fetch
   useEffect(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     if (!token) {
@@ -297,6 +357,7 @@ export default function JournalDashboardPage() {
       return;
     }
 
+    router.prefetch('/analytics');
     const controller = new AbortController();
 
     const loadInitialMeta = async () => {
@@ -385,7 +446,7 @@ export default function JournalDashboardPage() {
     };
   }, [calendarMonth, handleUnauthorized]);
 
-  // 3. Fetch paginated & filtered entries (resets to page 1 on filter changes)
+  // 3. Fetch paginated & filtered entries (waits for initial URL filter sync)
   const activeFilterKey = JSON.stringify([
     debouncedQuery.trim(),
     moodFilter,
@@ -395,6 +456,7 @@ export default function JournalDashboardPage() {
   ]);
 
   useEffect(() => {
+    if (!urlSynced) return;
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     if (!token) return;
 
@@ -446,7 +508,7 @@ export default function JournalDashboardPage() {
     return () => {
       controller.abort();
     };
-  }, [activeFilterKey, buildEntriesEndpoint, handleUnauthorized]);
+  }, [urlSynced, activeFilterKey, buildEntriesEndpoint, handleUnauthorized]);
 
   // Load More pagination handler
   const handleLoadMore = async () => {
@@ -502,6 +564,87 @@ export default function JournalDashboardPage() {
     }
   };
 
+  // Opt-in geolocation weather attachment
+  const handleAttachWeather = () => {
+    if (isFetchingWeather) return;
+    setWeatherNotice('');
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setWeatherNotice(
+        'Location detection is not supported in this browser. You can still save your entry without weather.'
+      );
+      return;
+    }
+
+    setIsFetchingWeather(true);
+
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        if (!isMountedRef.current) return;
+        weatherAbortRef.current?.abort();
+        const controller = new AbortController();
+        weatherAbortRef.current = controller;
+
+        try {
+          const lat = Number(position.coords.latitude.toFixed(4));
+          const lon = Number(position.coords.longitude.toFixed(4));
+          const weather = await apiFetch<WeatherCurrentResponse>(
+            `/api/weather/current?lat=${lat}&lon=${lon}`,
+            { retry: false, timeoutMs: 10_000, signal: controller.signal }
+          );
+          if (!isMountedRef.current || controller.signal.aborted) return;
+          userEditedComposerRef.current = true;
+          setWeatherCondition(weather.condition);
+          setWeatherTempC(weather.temperature_c);
+          setWeatherNotice('');
+        } catch (err: unknown) {
+          if (isAbortError(err) || controller.signal.aborted || !isMountedRef.current) {
+            return;
+          }
+          if (err instanceof ApiError && err.status === 401) {
+            handleUnauthorized();
+            return;
+          }
+          setWeatherNotice(
+            'Weather service is temporarily unavailable. You can still save your entry without weather.'
+          );
+        } finally {
+          if (weatherAbortRef.current === controller) {
+            weatherAbortRef.current = null;
+          }
+          if (isMountedRef.current) {
+            setIsFetchingWeather(false);
+          }
+        }
+      },
+      (geoErr) => {
+        if (!isMountedRef.current) return;
+        if (geoErr.code === 1) {
+          setWeatherNotice(
+            'Location permission was denied. You can still save your entry without weather.'
+          );
+        } else if (geoErr.code === 3) {
+          setWeatherNotice(
+            'Location request timed out. Please try again or continue without weather.'
+          );
+        } else {
+          setWeatherNotice(
+            'Could not detect your current location. You can still save your entry without weather.'
+          );
+        }
+        setIsFetchingWeather(false);
+      },
+      { timeout: 8_000, maximumAge: 300_000 }
+    );
+  };
+
+  const handleRemoveWeather = () => {
+    userEditedComposerRef.current = true;
+    setWeatherCondition(null);
+    setWeatherTempC(null);
+    setWeatherNotice('');
+  };
+
   // Composer handlers
   const handleUsePrompt = (prompt: string) => {
     userEditedComposerRef.current = true;
@@ -522,6 +665,9 @@ export default function JournalDashboardPage() {
     setSelectedEmoji('happy');
     setComposerTags([]);
     setComposerTagInput('');
+    setWeatherCondition(null);
+    setWeatherTempC(null);
+    setWeatherNotice('');
     setDraftSaved(false);
     try {
       localStorage.removeItem(DRAFT_STORAGE_KEY);
@@ -547,6 +693,12 @@ export default function JournalDashboardPage() {
         content,
         emoji: selectedEmoji,
         tags: finalTags,
+        ...(weatherCondition
+          ? {
+              weather_condition: weatherCondition,
+              weather_temp_c: weatherTempC,
+            }
+          : {}),
       };
 
       await apiFetch<JournalEntry>('/api/entries', {
@@ -639,6 +791,9 @@ export default function JournalDashboardPage() {
     setMoodFilter(null);
     setTagFilter(null);
     setSelectedDate(null);
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
   };
 
   // Export & Print handlers
@@ -692,7 +847,7 @@ export default function JournalDashboardPage() {
   // Derived values
   const composerWordCount = countWords(content);
   const hasComposerDraft = Boolean(
-    title.trim() || content.trim() || composerTags.length > 0
+    title.trim() || content.trim() || composerTags.length > 0 || weatherCondition
   );
   const hasActiveFilters = Boolean(
     searchInput.trim() || moodFilter || tagFilter || selectedDate
@@ -702,6 +857,7 @@ export default function JournalDashboardPage() {
   const isLoadingCalendar =
     loadedCalendarKey !== `${calendarMonth.year}-${calendarMonth.month}`;
   const hasMoreEntries = !hasReachedEnd && entries.length < totalCount;
+  const composerWeatherTemp = formatWeatherTemp(weatherTempC);
 
   const happyCount = stats?.mood_counts?.happy ?? 0;
   const neutralCount = stats?.mood_counts?.neutral ?? 0;
@@ -710,57 +866,16 @@ export default function JournalDashboardPage() {
   const longestStreak = stats?.longest_streak ?? 0;
   const totalEntriesCount = stats?.total_entries ?? totalCount;
   const totalWordsCount = stats?.total_words ?? 0;
-  const userInitial = user ? (user.username.trim()[0] ?? '?').toUpperCase() : '';
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 transition-colors">
-      {/* Header Navigation */}
-      <header className="no-print bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-20 transition-colors">
-        <div className="max-w-6xl mx-auto px-4 py-3.5 flex flex-wrap justify-between items-center gap-3">
-          <div className="flex items-center gap-3">
-            <Image
-              src="/icon.svg"
-              alt="Word Journaling Icon"
-              width={32}
-              height={32}
-              unoptimized
-              className="w-8 h-8 rounded-lg shadow-sm"
-            />
-            <h1 className="text-xl font-bold text-slate-800 dark:text-slate-100">
-              Word Journaling
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-2.5 sm:gap-3">
-            <ThemeToggle />
-
-            {user && (
-              <button
-                type="button"
-                onClick={() => setIsAccountModalOpen(true)}
-                title="Account settings"
-                aria-label={`Account settings for @${user.username}`}
-                className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:border-indigo-200 dark:hover:border-indigo-700 transition"
-              >
-                <span className="w-6 h-6 rounded-full bg-indigo-600 dark:bg-indigo-500 text-white text-xs font-bold flex items-center justify-center shrink-0">
-                  {userInitial}
-                </span>
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 max-w-[120px] truncate">
-                  @{user.username}
-                </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-rose-400 transition px-1.5 py-1"
-            >
-              Sign Out
-            </button>
-          </div>
-        </div>
-      </header>
+      {/* Shared Header Navigation */}
+      <DashboardHeader
+        activeTab="journal"
+        user={user}
+        onOpenAccountSettings={() => setIsAccountModalOpen(true)}
+        onSignOut={handleLogout}
+      />
 
       {/* Print-only Document Header */}
       <div className="print-only max-w-6xl mx-auto px-4 pt-4 pb-3 border-b border-slate-300 mb-4">
@@ -817,7 +932,10 @@ export default function JournalDashboardPage() {
                   htmlFor="composer-title"
                   className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
                 >
-                  Title <span className="font-normal text-slate-400 dark:text-slate-500">(optional)</span>
+                  Title{' '}
+                  <span className="font-normal text-slate-400 dark:text-slate-500">
+                    (optional)
+                  </span>
                 </label>
                 <input
                   id="composer-title"
@@ -869,7 +987,10 @@ export default function JournalDashboardPage() {
                   htmlFor="composer-tags"
                   className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
                 >
-                  Tags <span className="font-normal text-slate-400 dark:text-slate-500">(optional)</span>
+                  Tags{' '}
+                  <span className="font-normal text-slate-400 dark:text-slate-500">
+                    (optional)
+                  </span>
                 </label>
                 <TagInput
                   id="composer-tags"
@@ -883,6 +1004,62 @@ export default function JournalDashboardPage() {
                   disabled={isSubmitting}
                   placeholder="e.g. gratitude, work (Enter or comma)"
                 />
+              </div>
+
+              {/* Opt-in Weather Context */}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Weather{' '}
+                    <span className="font-normal text-slate-400 dark:text-slate-500">
+                      (optional)
+                    </span>
+                  </span>
+
+                  {weatherCondition ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/70">
+                      <span>{getWeatherIcon(weatherCondition)}</span>
+                      <span>{weatherCondition}</span>
+                      {composerWeatherTemp && (
+                        <>
+                          <span aria-hidden="true">•</span>
+                          <span>{composerWeatherTemp}</span>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={handleRemoveWeather}
+                        aria-label="Remove attached weather"
+                        className="ml-0.5 text-sky-500 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-100 font-bold leading-none px-0.5"
+                      >
+                        &times;
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isSubmitting || isFetchingWeather}
+                      onClick={handleAttachWeather}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-sky-50 dark:hover:bg-sky-950/50 hover:border-sky-200 dark:hover:border-sky-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-sky-700 dark:hover:text-sky-300 transition disabled:opacity-50"
+                    >
+                      <span>🌤️</span>
+                      <span>
+                        {isFetchingWeather ? 'Detecting weather...' : 'Attach Weather'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {weatherNotice && (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 rounded-lg px-2.5 py-1.5"
+                  >
+                    {weatherNotice}
+                  </p>
+                )}
               </div>
 
               {/* Content Textarea + Live Word Count */}

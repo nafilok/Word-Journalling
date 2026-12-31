@@ -1,5 +1,7 @@
 import type { EmojiType } from '@/types/journal';
 
+export const DRAFT_STORAGE_KEY = 'word_journaling_draft_v1';
+
 export interface MoodOption {
   id: EmojiType;
   emoji: string;

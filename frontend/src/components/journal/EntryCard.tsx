@@ -10,6 +10,11 @@ import {
   getMoodOption,
   isEntryEdited,
 } from '@/lib/journal';
+import {
+  formatWeatherTemp,
+  getSentimentBadgeMeta,
+  getWeatherIcon,
+} from '@/lib/analytics';
 import MarkdownText from './MarkdownText';
 import TagInput from './TagInput';
 
@@ -44,6 +49,10 @@ export default function EntryCard({
   const edited = isEntryEdited(entry.created_at, entry.updated_at);
   const entryTags = entry.tags ?? [];
   const liveEditWordCount = countWords(editContent);
+  const sentimentMeta = entry.sentiment_label
+    ? getSentimentBadgeMeta(entry.sentiment_label, entry.sentiment_score)
+    : null;
+  const weatherTemp = formatWeatherTemp(entry.weather_temp_c);
 
   const handleStartEdit = () => {
     setEditTitle(entry.title ?? '');
@@ -235,12 +244,40 @@ export default function EntryCard({
     <article className="journal-entry-card bg-white dark:bg-slate-900 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 transition hover:shadow-md">
       {/* Card Header */}
       <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
-        <span
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-semibold ${mood.badgeClass}`}
-        >
-          <span>{mood.emoji}</span>
-          <span>{mood.label}</span>
-        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-semibold ${mood.badgeClass}`}
+          >
+            <span>{mood.emoji}</span>
+            <span>{mood.label}</span>
+          </span>
+
+          {sentimentMeta && (
+            <span
+              title={sentimentMeta.tooltip}
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium ${sentimentMeta.badgeClass}`}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${sentimentMeta.dotClass}`} />
+              <span>{sentimentMeta.label}</span>
+            </span>
+          )}
+
+          {entry.weather_condition && (
+            <span
+              title={`Weather when written: ${entry.weather_condition}${weatherTemp ? ` (${weatherTemp})` : ''}`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/70"
+            >
+              <span>{getWeatherIcon(entry.weather_condition)}</span>
+              <span>{entry.weather_condition}</span>
+              {weatherTemp && (
+                <>
+                  <span aria-hidden="true">•</span>
+                  <span>{weatherTemp}</span>
+                </>
+              )}
+            </span>
+          )}
+        </div>
 
         <div className="flex items-center gap-2 text-xs text-slate-400 dark:text-slate-500">
           <time dateTime={entry.created_at}>

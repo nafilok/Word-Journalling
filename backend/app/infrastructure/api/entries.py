@@ -18,6 +18,7 @@ from app.core.entities import (
     normalize_tags,
     normalize_title,
 )
+from app.core.nlp import analyze_entry_sentiment
 from app.core.timezones import (
     ensure_utc,
     local_date_bounds_utc,
@@ -31,8 +32,16 @@ from app.infrastructure.api.auth import UserResponse, get_current_user
 router = APIRouter(prefix="/api/entries", tags=["Journal Entries"])
 
 EmojiLiteral = Literal["happy", "neutral", "sad"]
+SentimentLabelLiteral = Literal["positive", "neutral", "negative"]
 ExportFormatLiteral = Literal["markdown", "json"]
 HTTP_422_STATUS = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
+
+
+def _normalize_weather_condition(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned if cleaned else None
 
 _MOOD_LABELS = {
     "happy": "Happy",
@@ -47,12 +56,21 @@ class JournalEntryCreateRequest(BaseModel):
     content: str = Field(..., min_length=1, max_length=20000)
     emoji: EmojiLiteral = "happy"
     tags: list[str] = Field(default_factory=list)
+    weather_condition: Optional[str] = Field(default=None, max_length=50)
+    weather_temp_c: Optional[float] = Field(default=None, ge=-90.0, le=70.0)
 
     @field_validator("title", mode="before")
     @classmethod
     def _clean_title(cls, value: Any) -> Any:
         if isinstance(value, str):
             return normalize_title(value)
+        return value
+
+    @field_validator("weather_condition", mode="before")
+    @classmethod
+    def _clean_weather_condition(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return _normalize_weather_condition(value)
         return value
 
     @field_validator("content", mode="before")
@@ -80,12 +98,21 @@ class JournalEntryUpdateRequest(BaseModel):
     content: Optional[str] = Field(default=None, min_length=1, max_length=20000)
     emoji: Optional[EmojiLiteral] = None
     tags: Optional[list[str]] = None
+    weather_condition: Optional[str] = Field(default=None, max_length=50)
+    weather_temp_c: Optional[float] = Field(default=None, ge=-90.0, le=70.0)
 
     @field_validator("title", mode="before")
     @classmethod
     def _clean_title(cls, value: Any) -> Any:
         if isinstance(value, str):
             return normalize_title(value)
+        return value
+
+    @field_validator("weather_condition", mode="before")
+    @classmethod
+    def _clean_weather_condition(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return _normalize_weather_condition(value)
         return value
 
     @field_validator("content", mode="before")
@@ -111,6 +138,10 @@ class JournalEntryResponse(BaseModel):
     emoji: str = "happy"
     tags: list[str] = Field(default_factory=list)
     word_count: int
+    sentiment_score: Optional[float] = None
+    sentiment_label: Optional[SentimentLabelLiteral] = None
+    weather_condition: Optional[str] = None
+    weather_temp_c: Optional[float] = None
     created_at: datetime
     updated_at: datetime
 
@@ -234,6 +265,12 @@ def create_entry(
         tags=request.tags,
     )
 
+    sentiment_score, sentiment_label = analyze_entry_sentiment(
+        title=domain_entity.title,
+        content=domain_entity.content,
+        emoji=domain_entity.emoji,
+    )
+
     journal_repo = JournalRepository(db)
     new_entry = journal_repo.create(
         user_id=current_user.id,
@@ -242,6 +279,10 @@ def create_entry(
         word_count=domain_entity.calculate_word_count,
         emoji=domain_entity.emoji,
         tags=domain_entity.tags,
+        sentiment_score=sentiment_score,
+        sentiment_label=sentiment_label,
+        weather_condition=_normalize_weather_condition(request.weather_condition),
+        weather_temp_c=request.weather_temp_c,
     )
     return new_entry
 
@@ -497,6 +538,28 @@ def update_entry(
 
     if "tags" in fields_set:
         updates["tags"] = normalize_tags(request.tags or [])
+
+    if "weather_condition" in fields_set:
+        updates["weather_condition"] = _normalize_weather_condition(
+            request.weather_condition
+        )
+
+    if "weather_temp_c" in fields_set:
+        updates["weather_temp_c"] = request.weather_temp_c
+
+    if any(field in fields_set for field in ("title", "content", "emoji")) or (
+        updates and entry.sentiment_score is None
+    ):
+        next_title = updates["title"] if "title" in updates else entry.title
+        next_content = updates["content"] if "content" in updates else entry.content
+        next_emoji = updates["emoji"] if "emoji" in updates else entry.emoji
+        sentiment_score, sentiment_label = analyze_entry_sentiment(
+            title=next_title,
+            content=next_content,
+            emoji=next_emoji,
+        )
+        updates["sentiment_score"] = sentiment_score
+        updates["sentiment_label"] = sentiment_label
 
     return journal_repo.update(entry, updates)
 

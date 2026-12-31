@@ -139,7 +139,17 @@ class TestDatabaseMigrations(unittest.TestCase):
             inspector = inspect(engine)
             columns = {col["name"] for col in inspector.get_columns("entries")}
             indexes = {idx["name"] for idx in inspector.get_indexes("entries")}
-            self.assertTrue({"emoji", "title", "tags"}.issubset(columns))
+            self.assertTrue(
+                {
+                    "emoji",
+                    "title",
+                    "tags",
+                    "sentiment_score",
+                    "sentiment_label",
+                    "weather_condition",
+                    "weather_temp_c",
+                }.issubset(columns)
+            )
             self.assertIn(ENTRIES_USER_CREATED_AT_INDEX, indexes)
 
             with engine.connect() as conn:
@@ -174,12 +184,16 @@ class TestDatabaseMigrations(unittest.TestCase):
 
         applied = run_migrations(fake_engine, inspector=fake_inspector)
         self.assertTrue(applied)
-        self.assertEqual(len(executed_sql), 4)
+        self.assertEqual(len(executed_sql), 8)
         self.assertTrue(any("ADD COLUMN IF NOT EXISTS emoji" in sql for sql in executed_sql))
         self.assertTrue(any("ADD COLUMN IF NOT EXISTS title" in sql for sql in executed_sql))
         self.assertTrue(
             any("ADD COLUMN IF NOT EXISTS tags JSON NOT NULL DEFAULT '[]'::json" in sql for sql in executed_sql)
         )
+        self.assertTrue(any("ADD COLUMN IF NOT EXISTS sentiment_score" in sql for sql in executed_sql))
+        self.assertTrue(any("ADD COLUMN IF NOT EXISTS sentiment_label" in sql for sql in executed_sql))
+        self.assertTrue(any("ADD COLUMN IF NOT EXISTS weather_condition" in sql for sql in executed_sql))
+        self.assertTrue(any("ADD COLUMN IF NOT EXISTS weather_temp_c" in sql for sql in executed_sql))
         self.assertTrue(
             any("CREATE INDEX IF NOT EXISTS ix_entries_user_id_created_at" in sql for sql in executed_sql)
         )

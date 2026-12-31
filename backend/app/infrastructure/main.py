@@ -14,6 +14,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.adapters.database.migrations import run_migrations
 from app.adapters.database.session import Base, engine
+from app.infrastructure.api.analytics import router as analytics_router
 from app.infrastructure.api.auth import router as auth_router
 from app.infrastructure.api.entries import router as entries_router
 
@@ -189,6 +190,7 @@ app.add_middleware(
 # Include Routers
 app.include_router(auth_router)
 app.include_router(entries_router)
+app.include_router(analytics_router)
 
 
 @app.get("/", tags=["System Health"])

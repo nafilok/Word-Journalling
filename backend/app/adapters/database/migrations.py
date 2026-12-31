@@ -72,6 +72,46 @@ def run_migrations(
                 "ALTER TABLE entries ADD COLUMN tags JSON NOT NULL DEFAULT '[]'"
             )
 
+    if "sentiment_score" not in existing_columns:
+        if is_postgres:
+            statements.append(
+                "ALTER TABLE entries ADD COLUMN IF NOT EXISTS sentiment_score DOUBLE PRECISION"
+            )
+        else:
+            statements.append(
+                "ALTER TABLE entries ADD COLUMN sentiment_score REAL"
+            )
+
+    if "sentiment_label" not in existing_columns:
+        if is_postgres:
+            statements.append(
+                "ALTER TABLE entries ADD COLUMN IF NOT EXISTS sentiment_label VARCHAR(20)"
+            )
+        else:
+            statements.append(
+                "ALTER TABLE entries ADD COLUMN sentiment_label VARCHAR(20)"
+            )
+
+    if "weather_condition" not in existing_columns:
+        if is_postgres:
+            statements.append(
+                "ALTER TABLE entries ADD COLUMN IF NOT EXISTS weather_condition VARCHAR(50)"
+            )
+        else:
+            statements.append(
+                "ALTER TABLE entries ADD COLUMN weather_condition VARCHAR(50)"
+            )
+
+    if "weather_temp_c" not in existing_columns:
+        if is_postgres:
+            statements.append(
+                "ALTER TABLE entries ADD COLUMN IF NOT EXISTS weather_temp_c DOUBLE PRECISION"
+            )
+        else:
+            statements.append(
+                "ALTER TABLE entries ADD COLUMN weather_temp_c REAL"
+            )
+
     if ENTRIES_USER_CREATED_AT_INDEX not in existing_indexes:
         statements.append(
             f"CREATE INDEX IF NOT EXISTS {ENTRIES_USER_CREATED_AT_INDEX} ON entries (user_id, created_at)"

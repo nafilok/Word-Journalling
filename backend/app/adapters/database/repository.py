@@ -80,6 +80,10 @@ class JournalRepository:
         emoji: str = "happy",
         title: Optional[str] = None,
         tags: Optional[list[str]] = None,
+        sentiment_score: Optional[float] = None,
+        sentiment_label: Optional[str] = None,
+        weather_condition: Optional[str] = None,
+        weather_temp_c: Optional[float] = None,
     ) -> JournalEntryModel:
         now = utc_now_naive()
         entry_db = JournalEntryModel(
@@ -89,6 +93,10 @@ class JournalRepository:
             emoji=emoji,
             tags=list(tags or []),
             word_count=word_count,
+            sentiment_score=sentiment_score,
+            sentiment_label=sentiment_label,
+            weather_condition=weather_condition,
+            weather_temp_c=weather_temp_c,
             created_at=now,
             updated_at=now,
         )
@@ -285,3 +293,21 @@ class JournalRepository:
             .all()
         )
         return [(row[0], row[1], row[2] or 0) for row in rows if row[0] is not None]
+
+    def get_user_entries_full_in_range(
+        self,
+        user_id: Union[UUID, str],
+        start_utc: datetime,
+        end_utc: datetime,
+    ) -> List[JournalEntryModel]:
+        """Fetch full JournalEntryModel rows within [start_utc, end_utc) ordered oldest-first."""
+        return (
+            self.db.query(JournalEntryModel)
+            .filter(
+                JournalEntryModel.user_id == _coerce_uuid(user_id),
+                JournalEntryModel.created_at >= start_utc,
+                JournalEntryModel.created_at < end_utc,
+            )
+            .order_by(JournalEntryModel.created_at.asc(), JournalEntryModel.id.asc())
+            .all()
+        )

@@ -1,4 +1,5 @@
 export type EmojiType = 'happy' | 'neutral' | 'sad';
+export type SentimentLabel = 'positive' | 'neutral' | 'negative';
 
 export interface MoodCounts {
   happy: number;
@@ -16,6 +17,10 @@ export interface JournalEntry {
   word_count: number;
   created_at: string;
   updated_at: string;
+  sentiment_score?: number | null;
+  sentiment_label?: SentimentLabel | null;
+  weather_condition?: string | null;
+  weather_temp_c?: number | null;
 }
 
 export interface JournalCreatePayload {
@@ -23,6 +28,8 @@ export interface JournalCreatePayload {
   content: string;
   emoji: EmojiType;
   tags?: string[];
+  weather_condition?: string | null;
+  weather_temp_c?: number | null;
 }
 
 export interface JournalUpdatePayload {
@@ -30,6 +37,8 @@ export interface JournalUpdatePayload {
   content?: string;
   emoji?: EmojiType;
   tags?: string[];
+  weather_condition?: string | null;
+  weather_temp_c?: number | null;
 }
 
 export interface JournalStats {
