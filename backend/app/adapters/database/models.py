@@ -16,11 +16,18 @@ class UserModel(Base):
     username = Column(String(50), unique=True, nullable=False, index=True)
     email = Column(String(100), unique=True, nullable=False, index=True)
     password_hash = Column(String(255), nullable=False)
+    token_version = Column(Integer, nullable=False, default=1)
     created_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
-    # 1-to-Many relationship with journal entries
+    # 1-to-Many relationships
     entries = relationship(
         "JournalEntryModel", back_populates="user", cascade="all, delete-orphan"
+    )
+    refresh_tokens = relationship(
+        "RefreshTokenModel", back_populates="user", cascade="all, delete-orphan"
+    )
+    password_reset_tokens = relationship(
+        "PasswordResetTokenModel", back_populates="user", cascade="all, delete-orphan"
     )
 
 
@@ -58,3 +65,43 @@ class JournalEntryModel(Base):
 
     # Back-reference to owning user
     user = relationship("UserModel", back_populates="entries")
+
+
+class RefreshTokenModel(Base):
+    """SQLAlchemy model for persisted hashed refresh tokens supporting rotation & revocation."""
+
+    __tablename__ = "refresh_tokens"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+    user = relationship("UserModel", back_populates="refresh_tokens")
+
+
+class PasswordResetTokenModel(Base):
+    """SQLAlchemy model for single-use, time-limited password reset tokens (stored hashed)."""
+
+    __tablename__ = "password_reset_tokens"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+    user = relationship("UserModel", back_populates="password_reset_tokens")

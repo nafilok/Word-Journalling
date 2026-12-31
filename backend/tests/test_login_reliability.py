@@ -21,6 +21,7 @@ from app.adapters.database import session as db_session
 from app.core import security
 from app.infrastructure import main as main_module
 from app.infrastructure.api import auth as auth_module
+from app.infrastructure.rate_limit import reset_rate_limiter
 
 PROD_ORIGIN = "https://word-journalling.vercel.app"
 PREVIEW_ORIGIN = "https://word-journalling-git-fix-login-123abc.vercel.app"
@@ -128,12 +129,20 @@ class FakeSession:
         self.raise_on_update = raise_on_update
         self.events: list[str] = []
         self.updates: list[dict] = []
+        self.added: list = []
 
     def query(self, *_args, **_kwargs):
         self.events.append("query")
         if self.raise_on_query is not None:
             raise self.raise_on_query
         return FakeUserQuery(self.user_obj, self.updates, self.raise_on_update)
+
+    def add(self, obj):
+        self.events.append("add")
+        self.added.append(obj)
+
+    def refresh(self, _obj):
+        self.events.append("refresh")
 
     def rollback(self):
         self.events.append("rollback")
@@ -328,6 +337,9 @@ class TestSecurityHashing(unittest.TestCase):
 
 
 class TestHealthAndCors(unittest.TestCase):
+    def setUp(self):
+        reset_rate_limiter()
+
     def tearDown(self):
         main_module.app.dependency_overrides.clear()
 
@@ -488,6 +500,9 @@ class TestHealthAndCors(unittest.TestCase):
 
 
 class TestLoginAndAuthFlows(unittest.TestCase):
+    def setUp(self):
+        reset_rate_limiter()
+
     def tearDown(self):
         main_module.app.dependency_overrides.clear()
 
@@ -690,6 +705,7 @@ class TestImportAndStartupResilience(unittest.TestCase):
         fake_inspector.has_table.return_value = True
         fake_inspector.get_columns.return_value = [
             {"name": "id"},
+            {"name": "token_version"},
             {"name": "emoji"},
             {"name": "title"},
             {"name": "tags"},

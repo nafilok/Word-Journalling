@@ -1,273 +1,276 @@
-# Word-Journalling
-WORD JOURNALING APPLICATION DOCUMENTATION
-================================================================================
+# Word Journaling (v2)
 
-An end-to-end full-stack journaling application built with Clean Architecture, 
-featuring a FastAPI backend, PostgreSQL/SQLAlchemy ORM, JWT authentication, and 
-a modern Next.js 16 (App Router) + React 19 frontend with Tailwind CSS.
+An end-to-end, privacy-first daily journaling and wellbeing analytics application built with **Clean Architecture**, featuring a **FastAPI + SQLAlchemy 2** backend (PostgreSQL / SQLite), **Next.js 16 (App Router) + React 19 + Tailwind CSS v4** frontend, bilingual NLP sentiment analytics, weather correlation, flicker-free Dark Mode, hardened JWT/refresh-token security, and Progressive Web App (PWA) offline draft support.
 
+---
 
-TABLE OF CONTENTS
---------------------------------------------------------------------------------
-1. Project Overview
-2. Architectural Design
-3. Tech Stack
-4. Project Directory Structure
-5. Key Features
-6. API Endpoints Documentation
-7. Setup & Installation Guide
-   - Prerequisites
-   - Backend Setup
-   - Frontend Setup
-8. Environment Variables
-9. Future Enhancements
+## Table of Contents
 
---------------------------------------------------------------------------------
-1. PROJECT OVERVIEW
---------------------------------------------------------------------------------
-Word Journaling is a personal daily journaling platform that allows users to 
-securely write, save, and reflect on their daily experiences and emotional 
-growth. The application is designed to be Machine Learning / AI ready, 
-incorporating pure domain business logic (e.g., word count calculation, 
-sentiment placeholder modules) while decoupling UI, API, database, and core 
-business rules.
+1. [Architecture](#1-architecture)
+2. [Tech Stack](#2-tech-stack)
+3. [Project Structure](#3-project-structure)
+4. [Key Features](#4-key-features)
+5. [API Endpoints Reference](#5-api-endpoints-reference)
+6. [Setup & Local Development](#6-setup--local-development)
+7. [Database Migrations (Alembic & Startup)](#7-database-migrations-alembic--startup)
+8. [Running Tests](#8-running-tests)
+9. [Environment Variables](#9-environment-variables)
 
+---
 
-2. ARCHITECTURAL DESIGN
---------------------------------------------------------------------------------
-The backend strictly adheres to Clean Architecture principles, ensuring that 
-the core business domain remains isolated from frameworks, databases, and 
-external services:
+## 1. Architecture
 
-```
-+------------------+        +--------------------------+        +------------------------+
-|   Core Domain    | <----- |      Adapters / DB       | <----- |  Infrastructure / API  |
-| (Pure Entities,  |        |  (Repositories, Models,  |        |   (FastAPI Routers,    |
-|   Security Logic)|        |     External Clients)    |        |    JWT Middleware)     |
-+------------------+        +--------------------------+        +------------------------+
+The backend follows **Clean Architecture** so domain logic (word counts, tag normalization, local-timezone streaks, bilingual NLP sentiment, and wellbeing analytics) stays independent of HTTP frameworks, databases, and external APIs:
+
+```text
++-----------------------+       +----------------------------+       +---------------------------+
+|      Core Domain      | <---- |      Adapters / Data       | <---- |    Infrastructure / API   |
+| entities, timezones,  |       | SQLAlchemy models, repos,  |       | FastAPI routers, CORS,    |
+| nlp, security         |       | migrations, WeatherClient  |       | rate limiting, middleware |
++-----------------------+       +----------------------------+       +---------------------------+
 ```
 
-- Core Layer (app/core):
-  Contains pure Python domain entities (e.g., JournalEntryEntity) and security 
-  utilities (hashing, JWT encoding/decoding) without web or DB framework dependencies.
-  
-- Adapters Layer (app/adapters):
-  Contains database ORM models (SQLAlchemy UserModel & JournalEntryModel), 
-  repository pattern abstractions for isolated database I/O, and external 
-  service integration stubs (e.g., WeatherClient).
-  
-- Infrastructure Layer (app/infrastructure):
-  Contains the FastAPI application instance, CORS configuration, API endpoint 
-  routers, OAuth2/JWT middleware, and DTO schemas (Pydantic).
+- **Core (`backend/app/core/`)**: Pure Python domain entities (`JournalEntryEntity`, `StreakCalculator`), timezone helpers (`timezones.py`), bilingual English/Indonesian NLP sentiment & wellbeing analytics engine (`nlp.py`), and cryptographic utilities (`security.py`).
+- **Adapters (`backend/app/adapters/`)**: SQLAlchemy 2 ORM models (`UserModel`, `JournalEntryModel`, `RefreshTokenModel`, `PasswordResetTokenModel`), repositories, idempotent startup migrations (`migrations.py`), and Open-Meteo `WeatherClient`.
+- **Infrastructure (`backend/app/infrastructure/`)**: FastAPI application (`main.py`), error-handling & security-headers ASGI middlewares, CORS configuration, sliding-window rate limiter (`rate_limit.py`), and REST API routers (`auth.py`, `entries.py`, `analytics.py`).
 
+---
 
-3. TECH STACK
---------------------------------------------------------------------------------
+## 2. Tech Stack
 
-Backend Engine:
-- Language: Python 3.10+
-- Web Framework: FastAPI (v0.110+)
-- Server: Uvicorn (v0.28+)
-- ORM & DB: SQLAlchemy (v2.0+), PostgreSQL (psycopg2-binary)
-- Data Validation: Pydantic (v2.6+), Email Validator
-- Security & Auth: Passlib (Bcrypt), Python-Jose (JWT), Python-Multipart
+- **Backend**: Python 3.10+, FastAPI, Uvicorn, SQLAlchemy 2, Alembic, Pydantic v2, PostgreSQL (`psycopg2-binary`) / SQLite, Passlib (Bcrypt), `python-jose` (JWT), `tzdata`.
+- **Frontend**: Next.js 16 (App Router), React 19, TypeScript 5, Tailwind CSS v4 (manual `.dark` class strategy + print styles), custom SVG analytics charts, Web App Manifest + Service Worker.
 
-Frontend Client:
-- Framework: Next.js 16 (App Router)
-- Library: React 19
-- Language: TypeScript 5
-- Styling: Tailwind CSS v4, PostCSS
-- State & Routing: Native React Hooks, Next.js Router
+---
 
-
-4. PROJECT DIRECTORY STRUCTURE
---------------------------------------------------------------------------------
+## 3. Project Structure
 
 ```text
 Word-Journalling/
 ├── backend/
+│   ├── alembic/
+│   │   ├── env.py
+│   │   ├── script.py.mako
+│   │   └── versions/
+│   │       └── 0001_initial_v2_schema.py
+│   ├── alembic.ini
 │   ├── app/
-│   │   ├── core/
-│   │   │   ├── entities.py           # Pure domain entities & business logic
-│   │   │   └── security.py           # Bcrypt password hashing & JWT token handlers
 │   │   ├── adapters/
 │   │   │   ├── database/
-│   │   │   │   ├── models.py         # SQLAlchemy DB models (users, entries)
-│   │   │   │   ├── repository.py     # UserRepository & JournalRepository
-│   │   │   │   └── session.py        # DB Engine & session generator
-│   │   │   └── weather_client.py     # External API client adapter placeholder
+│   │   │   │   ├── migrations.py     # Idempotent PG/SQLite additive migrations
+│   │   │   │   ├── models.py         # users, entries, refresh_tokens, password_reset_tokens
+│   │   │   │   ├── repository.py     # User, Journal, RefreshToken, PasswordReset repositories
+│   │   │   │   └── session.py        # Tuned SQLAlchemy engine & session factory
+│   │   │   └── weather_client.py     # Open-Meteo adapter (stdlib urllib, 3.5s timeout)
+│   │   ├── core/
+│   │   │   ├── entities.py           # JournalEntryEntity, tag normalization, StreakCalculator
+│   │   │   ├── nlp.py                # Bilingual EN/ID sentiment, keywords, wellbeing analytics
+│   │   │   ├── security.py           # Bcrypt 10-round hashing, JWT + opaque SHA-256 tokens
+│   │   │   └── timezones.py          # UTC normalization, ZoneInfo + tz_offset fallback
 │   │   └── infrastructure/
 │   │       ├── api/
-│   │       │   ├── auth.py           # Login, Register & /me endpoints
-│   │       │   └── entries.py        # Journal create & list endpoints
-│   │       └── main.py               # FastAPI entrypoint, CORS & DDL execution
-│   ├── .env                          # Backend environment variables
-│   └── requirements.txt              # Python dependencies
-│
+│   │       │   ├── analytics.py      # /api/analytics/summary & /api/weather/current
+│   │       │   ├── auth.py           # Auth, refresh rotation, logout, profile, reset flows
+│   │       │   └── entries.py        # Journal CRUD, filters, stats, tags, calendar, export
+│   │       ├── main.py               # FastAPI app, lifespan, CORS, security headers, health
+│   │       └── rate_limit.py         # Thread-safe sliding-window in-memory rate limiter
+│   ├── tests/
+│   │   ├── test_account_profile.py
+│   │   ├── test_entries_crud.py
+│   │   ├── test_login_reliability.py
+│   │   ├── test_nlp_analytics.py
+│   │   └── test_security_auth_v2.py
+│   ├── Procfile
+│   └── requirements.txt
 ├── frontend/
+│   ├── public/
+│   │   ├── icon.svg
+│   │   └── sw.js                     # Offline-safe Service Worker (never caches /api/)
 │   ├── src/
 │   │   ├── app/
-│   │   │   ├── (auth)/
-│   │   │   │   ├── login/            # Login page component
-│   │   │   │   └── register/         # User registration page component
-│   │   │   ├── (dashboard)/
-│   │   │   │   └── journal/          # Main journal workspace & feed
-│   │   │   ├── layout.tsx            # Global layout wrapper
-│   │   │   ├── page.tsx              # Root page (Redirects to /login)
-│   │   │   └── globals.css           # Global Tailwind CSS import
-│   │   ├── components/               # Reusable UI component modules
-│   │   ├── lib/
-│   │   │   └── api.ts                # Client API fetch wrapper with Bearer Auth
-│   │   └── types/
-│   │       ├── auth.ts               # Auth DTO interfaces
-│   │       └── journal.ts            # Journal DTO interfaces
-│   ├── package.json                  # Node.js dependencies & scripts
-│   └── tsconfig.json                 # TypeScript compiler configuration
-│
+│   │   │   ├── (auth)/               # /login, /register, /forgot-password, /reset-password
+│   │   │   ├── (dashboard)/          # /journal, /analytics
+│   │   │   ├── globals.css           # Tailwind v4 dark variant + @media print rules
+│   │   │   ├── layout.tsx            # Pre-hydration theme script, PWA support, metadata
+│   │   │   └── manifest.ts           # PWA Web App Manifest
+│   │   ├── components/
+│   │   │   ├── account/              # AccountSettingsModal (username & password)
+│   │   │   ├── analytics/            # SentimentTrendChart, WritingActivityChart (SVG)
+│   │   │   ├── journal/              # EntryCard, JournalCalendar, MarkdownText, TagInput, WritingPrompts
+│   │   │   ├── layout/               # DashboardHeader (shared Journal / Analytics nav)
+│   │   │   ├── pwa/                  # PwaSupport (SW registration & offline banner)
+│   │   │   └── theme/                # ThemeProvider, ThemeToggle (Light / Dark / System)
+│   │   ├── lib/                      # api.ts (single-flight 401 refresh), analytics.ts, calendar.ts, journal.ts, markdown.ts, theme.ts
+│   │   └── types/                    # auth.ts, journal.ts, analytics.ts
+│   └── tests/                        # Node test suites (api, journal, theme-calendar, analytics)
 ├── .gitignore
-├── pyrightconfig.json
-├── README.md                         # Main repository documentation (Markdown)
-└── README.txt                        # Project documentation
+└── README.md
 ```
 
+---
 
-5. KEY FEATURES
---------------------------------------------------------------------------------
+## 4. Key Features
 
-1. Authentication & Security:
-   - User Registration with unique email and username validation.
-   - Secure Password Hashing using Bcrypt.
-   - OAuth2 Bearer Password flow returning JWT Access Tokens valid for 24 hours.
-   - Protected client-side & server-side routes via JWT header validation.
+### Journal Workspace & Rich Writing
+- Full CRUD (`POST`, `GET`, `PATCH`, `DELETE`) with optional title, mood (`happy`, `neutral`, `sad`), normalized tags (max 10 tags, max 32 chars), live word count, safe zero-dependency Markdown rendering, and rotating English writing prompts.
+- Debounced full-text search (`q` across title, content, and tags), mood pills, exact tag filtering, local-timezone date filtering, URL deep-linking (`/journal?q=...&tag=...`), and `X-Total-Count` pagination.
+- Local `localStorage` draft auto-save (cleared on submit or sign out) and one-click export to **Markdown**, **JSON**, or **Print / Save PDF**.
 
-2. Journal Entry Management:
-   - Create new journal entries with real-time text input.
-   - Domain-level word count calculation executed inside pure domain entities.
-   - Paginated feed listing user journal entries in descending chronological order.
-   - Data isolation ensuring users can only read and write their own journals.
+### Timezone-Accurate Streaks, Heatmap Calendar & Dark Mode
+- Streaks (`current_streak`, `longest_streak`, `wrote_today`) and daily calendar buckets are computed in the user's local timezone using IANA `ZoneInfo` with clamped `tz_offset` fallback.
+- Mood-colored calendar heatmap displays daily entry counts, total words, and dominant mood intensity in both Light and Dark modes.
+- Flicker-free `Light` / `Dark` / `System` theme switching with a pre-hydration inline script and `matchMedia` sync.
 
-3. Responsive & Clean UI:
-   - Modern, minimalist interface styled with Tailwind CSS.
-   - Dynamic reactivity with instant list updating upon entry submission.
-   - Emotional trend & analytics status preview card.
+### Bilingual NLP Sentiment, Wellbeing Analytics & Weather
+- Deterministic, pure-Python bilingual (**English + Indonesian**) sentiment analysis with clause-bounded negation, intensifiers/dampeners, and gentle emoji prior blending — computed on create/edit and on-the-fly for legacy entries.
+- Weekly (7-day) and Monthly (30-day) `/analytics` dashboard featuring Wellbeing State (`Thriving`, `Balanced`, `Reflective`, `Needs Care`), period-over-period sentiment delta, custom SVG sentiment trend and daily writing activity charts, time-of-day breakdown, clickable recurring themes/tags, weather-to-mood correlations, and personalized English insights.
+- Opt-in **Attach Weather** via Open-Meteo (`GET /api/weather/current`) with strict 3.5s timeout and graceful fallback.
 
+### Hardened Auth, Session Rotation & Security
+- Short-lived signed JWT access tokens (default 60 min) carrying `type: "access"` and `tv` (`token_version`), paired with rotating SHA-256 hashed opaque refresh tokens stored in `refresh_tokens` and delivered via `HttpOnly` cookie (`wj_refresh_token`) + JSON fallback.
+- Automatic replay/reuse detection on revoked refresh tokens invalidates the entire user session family.
+- Single-flight automatic `401` token refresh & request replay on the frontend.
+- Changing or resetting a password bumps `token_version`, revokes all prior refresh tokens, and invalidates old access tokens immediately.
+- Non-enumerating `/api/auth/forgot-password` and single-use 30-minute `/api/auth/reset-password` (optional SMTP delivery; `dev_reset_token` disabled by default in production).
+- Thread-safe sliding-window rate limiting (`429` + `Retry-After`) on sensitive auth routes, plus standard HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`).
+- Progressive cold-start resilience: `GET /health?warmup=1`, DB rollback before CPU-bound bcrypt, best-effort progressive rehashing of legacy 12-round bcrypt hashes to 10 rounds, and CORS-wrapped error responses.
 
-6. API ENDPOINTS DOCUMENTATION
---------------------------------------------------------------------------------
+### Progressive Web App (PWA) & Offline Support
+- Installable Web App Manifest (`manifest.ts`) and lightweight Service Worker (`public/sw.js`) that caches static assets while strictly bypassing `/api/` and cross-origin requests so private journal entries are never cached in SW storage.
+- Live offline indicator banner preserving unsaved drafts locally until reconnected.
 
-Base URL: http://127.0.0.1:8000
+---
 
-1. Health Check
-   GET /health
-   - Description: Check server status.
-   - Response: {"status": "online", "message": "Engine FastAPI siap menerima request!"}
+## 5. API Endpoints Reference
 
-2. User Registration
-   POST /api/auth/register
-   - Body (JSON):
-     {
-       "username": "johndoe",
-       "email": "john@example.com",
-       "password": "securepassword"
-     }
-   - Response: User object (201 Created)
+Base URL: `http://127.0.0.1:8000`
 
-3. User Login
-   POST /api/auth/login
-   - Body (URL-encoded Form):
-     username=john@example.com&password=securepassword
-   - Response:
-     {
-       "access_token": "<JWT_TOKEN_STRING>",
-       "token_type": "bearer"
-     }
+### System Health
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/` | Basic API status & Swagger docs link (`/docs`) |
+| `GET` | `/health` | Fast liveness check (`?warmup=1` runs bounded `SELECT 1` DB probe) |
 
-4. Get Current User Profile
-   GET /api/auth/me
-   - Headers: Authorization: Bearer <JWT_TOKEN_STRING>
-   - Response: User details (id, username, email)
+### Authentication & Account (`/api/auth`)
+| Method | Endpoint | Auth | Rate Limit | Description |
+| --- | --- | --- | --- | --- |
+| `POST` | `/api/auth/register` | Public | 5 / 60s | Register user (`201 UserResponse`) |
+| `POST` | `/api/auth/login` | Public | 10 / 60s | Login; returns `{ access_token, refresh_token, token_type, expires_in }` + `HttpOnly` cookie |
+| `POST` | `/api/auth/refresh` | Cookie / Body | 30 / 60s | Rotate refresh token; revokes all user tokens on replay detection |
+| `POST` | `/api/auth/logout` | Optional | — | Idempotently revokes refresh token(s) & clears `wj_refresh_token` cookie |
+| `GET` | `/api/auth/me` | Bearer | — | Returns `{ id, username, email, created_at }` (UTC ISO) |
+| `PATCH` | `/api/auth/me` | Bearer | — | Update username (`3..50` chars, `[A-Za-z0-9_.-]`; `409` on conflict) |
+| `POST` | `/api/auth/change-password` | Bearer | — | Verify current password (`400` on mismatch), bump `token_version`, revoke prior sessions, return fresh tokens |
+| `POST` | `/api/auth/forgot-password` | Public | 5 / 300s | Non-enumerating password reset initiation (`30m` single-use token) |
+| `POST` | `/api/auth/reset-password` | Public | 5 / 300s | Consume reset token, update password, revoke all existing sessions |
 
-5. Create Journal Entry
-   POST /api/entries
-   - Headers: Authorization: Bearer <JWT_TOKEN_STRING>
-   - Body (JSON):
-     {
-       "content": "Today was a productive day building my journaling app."
-     }
-   - Response: Created entry object with word_count & timestamps (201 Created)
+### Journal Entries (`/api/entries`)
+All endpoints require `Authorization: Bearer <access_token>`.
 
-6. Get User Journal Entries
-   GET /api/entries?page=1&limit=10
-   - Headers: Authorization: Bearer <JWT_TOKEN_STRING>
-   - Response: Array of journal entry objects for the authenticated user
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/api/entries` | Create entry (`title?`, `content`, `emoji`, `tags?`, `weather_condition?`, `weather_temp_c?`); auto-computes word count & NLP sentiment (`201`) |
+| `GET` | `/api/entries` | List entries with `q`, `emoji`, `tag`, `date`, `tz`, `tz_offset`, `page`, `limit`; sets `X-Total-Count` header |
+| `PATCH` | `/api/entries/{entry_id}` | Partial update (recomputes word count & sentiment as needed; `404` if not owned) |
+| `DELETE` | `/api/entries/{entry_id}` | Delete owned entry (`204 No Content`; `404` if not owned) |
+| `GET` | `/api/entries/stats` | Timezone-aware streaks (`current_streak`, `longest_streak`, `wrote_today`), `total_entries`, `total_words`, `mood_counts` |
+| `GET` | `/api/entries/tags` | User tag counts sorted by frequency desc, name asc |
+| `GET` | `/api/entries/calendar` | Monthly local-day summary (`count`, `word_count`, `dominant_emoji`, `emojis`) for `?year=YYYY&month=M` |
+| `GET` | `/api/entries/export` | Downloadable export (`?format=markdown\|json`) with `Content-Disposition` |
 
+### Analytics & Weather (`/api/analytics`, `/api/weather`)
+All endpoints require `Authorization: Bearer <access_token>`.
 
-7. SETUP & INSTALLATION GUIDE
---------------------------------------------------------------------------------
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/analytics/summary` | Weekly (`?period=week`) or Monthly (`?period=month`) wellbeing summary, daily series, time-of-day breakdown, keywords, tags, weather correlations & insights |
+| `GET` | `/api/weather/current` | Current weather from Open-Meteo for `?lat=...&lon=...` (`503` if upstream unavailable) |
 
-Prerequisites:
-- Python 3.10 or higher
-- Node.js 18.x or higher & npm
-- PostgreSQL database instance (or SQLite for development fallback)
+---
 
-A. BACKEND SETUP:
-1. Navigate to the backend directory:
-   cd backend
+## 6. Setup & Local Development
 
-2. Create a virtual environment:
-   python -m venv .venv
+### Prerequisites
+- Python 3.10+
+- Node.js 20+ & npm
+- PostgreSQL (or SQLite for local development)
 
-3. Activate the virtual environment:
-   - Windows (PowerShell):
-     .venv\Scripts\Activate.ps1
-   - Linux/macOS:
-     source .venv/bin/activate
+### Backend Setup
+```bash
+cd backend
+python -m venv .venv
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source .venv/bin/activate
 
-4. Install backend dependencies:
-   pip install -r requirements.txt
+pip install -r requirements.txt
+uvicorn app.infrastructure.main:app --reload --port 8000
+```
+Interactive OpenAPI docs are available at `http://127.0.0.1:8000/docs`.
 
-5. Configure environment variables in backend/.env:
-   DATABASE_URL=postgresql://user:password@localhost:5432/word_journal_db
-   JWT_SECRET_KEY=your_secret_key_here
+### Frontend Setup
+```bash
+cd frontend
+npm install
+npm run dev
+```
+Open `http://localhost:3000` in your browser.
 
-6. Run the FastAPI development server:
-   uvicorn app.infrastructure.main:app --reload --port 8000
+---
 
-7. Access API Interactive Documentation (Swagger UI):
-   http://127.0.0.1:8000/docs
+## 7. Database Migrations (Alembic & Startup)
 
-B. FRONTEND SETUP:
-1. Navigate to the frontend directory:
-   cd frontend
+The backend supports both standard **Alembic** migrations and idempotent zero-config startup migrations:
 
-2. Install Node.js dependencies:
-   npm install
+- **Alembic (recommended for managed production changes)**:
+  ```bash
+  cd backend
+  alembic upgrade head
+  ```
+  The initial full v2 revision lives in `backend/alembic/versions/0001_initial_v2_schema.py` and reads `DATABASE_URL` dynamically via `backend/alembic/env.py`.
+- **Zero-config startup safety**: FastAPI's `lifespan` runs `Base.metadata.create_all()` followed by `app/adapters/database/migrations.py` (`run_migrations()`), which inspects existing columns/indexes first so already-current PostgreSQL tables are never unnecessarily locked.
 
-3. (Optional) Configure environment variable if API URL differs:
-   Create a .env.local file:
-   NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+---
 
-4. Run the Next.js development server:
-   npm run dev
+## 8. Running Tests
 
-5. Open the application in your browser:
-   http://localhost:3000
+### Backend Tests
+```bash
+cd backend
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
 
+### Frontend Tests & Type/Lint Checks
+```bash
+cd frontend
+node --test tests/api.test.mjs tests/journal.test.mjs tests/theme-calendar.test.mjs tests/analytics.test.mjs
+npx next typegen
+npx tsc --noEmit
+npm run lint
+```
 
-8. ENVIRONMENT VARIABLES
---------------------------------------------------------------------------------
+---
 
-Backend (.env):
-- DATABASE_URL: Database connection string (e.g. PostgreSQL or SQLite).
-- JWT_SECRET_KEY: Secret key used to sign JWT tokens.
+## 9. Environment Variables
 
-Frontend (.env.local):
-- NEXT_PUBLIC_API_URL: Base URL for backend API requests (default: http://127.0.0.1:8000).
+### Backend (`backend/.env`)
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DATABASE_URL` | `postgresql://...` | PostgreSQL (or SQLite) connection string (`postgres://` auto-normalized) |
+| `JWT_SECRET_KEY` | *(dev fallback)* | Strong random secret used to sign JWTs (**must be set in production**) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `60` | Access JWT lifetime in minutes |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | `14` | Refresh token & cookie lifetime in days |
+| `PASSWORD_RESET_TOKEN_EXPIRE_MINUTES` | `30` | Single-use password reset token lifetime in minutes |
+| `RATE_LIMIT_ENABLED` | `true` | Toggle sliding-window auth rate limiting (`false`/`0` disables) |
+| `ENABLE_DEV_RESET_TOKEN` | `false` | When `true`, includes `dev_reset_token` in `/forgot-password` for local dev (**keep `false` in production**) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS` | *(unset)* | Optional SMTP configuration for delivering password reset emails |
+| `FRONTEND_URL` | `http://localhost:3000` | Base frontend URL used when formatting password reset links in emails |
+| `CORS_ORIGINS` / `ALLOWED_ORIGINS` | *(local + Vercel)* | Comma-separated additional allowed browser origins |
+| `CORS_ORIGIN_REGEX` | `^https://word-journalling(?:-[a-z0-9-]+)?\.vercel\.app$` | Optional regex for preview deployment origins |
+| `DB_STATEMENT_TIMEOUT_MS` | `15000` | PostgreSQL statement timeout in ms (`0` disables; omitted on PgBouncer/pooled hosts) |
 
-
-9. FUTURE ENHANCEMENTS
---------------------------------------------------------------------------------
-- Integration of Natural Language Processing (NLP) / Sentiment Analysis models.
-- Contextual enrichment with weather data via WeatherClient adapter.
-- Entry search and filtering by keywords or tags.
-- Detailed sentiment and productivity analytics visualization charts.
+### Frontend (`frontend/.env.local`)
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:8000` | Base URL for the FastAPI backend |

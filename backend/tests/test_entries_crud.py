@@ -28,6 +28,7 @@ from app.core.timezones import (
     to_local_date,
 )
 from app.infrastructure import main as main_module
+from app.infrastructure.rate_limit import reset_rate_limiter
 
 PROD_ORIGIN = "https://word-journalling.vercel.app"
 
@@ -184,7 +185,8 @@ class TestDatabaseMigrations(unittest.TestCase):
 
         applied = run_migrations(fake_engine, inspector=fake_inspector)
         self.assertTrue(applied)
-        self.assertEqual(len(executed_sql), 8)
+        self.assertEqual(len(executed_sql), 9)
+        self.assertTrue(any("ADD COLUMN IF NOT EXISTS token_version" in sql for sql in executed_sql))
         self.assertTrue(any("ADD COLUMN IF NOT EXISTS emoji" in sql for sql in executed_sql))
         self.assertTrue(any("ADD COLUMN IF NOT EXISTS title" in sql for sql in executed_sql))
         self.assertTrue(
@@ -292,6 +294,7 @@ class TestTimezonesAndDomain(unittest.TestCase):
 
 class TestEntriesApiEndToEnd(unittest.TestCase):
     def setUp(self):
+        reset_rate_limiter()
         self.engine = create_engine(
             "sqlite:///:memory:",
             connect_args={"check_same_thread": False},

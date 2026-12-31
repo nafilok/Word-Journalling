@@ -129,10 +129,41 @@ class ErrorHandlingMiddleware:
             await response(scope, receive, send)
 
 
+class SecurityHeadersMiddleware:
+    """ASGI middleware attaching standard security headers to every HTTP response."""
+
+    SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+        (b"x-content-type-options", b"nosniff"),
+        (b"x-frame-options", b"DENY"),
+        (b"referrer-policy", b"strict-origin-when-cross-origin"),
+        (b"permissions-policy", b"camera=(), microphone=()"),
+    )
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                existing = {name.lower() for name, _ in headers}
+                for key, value in self.SECURITY_HEADERS:
+                    if key not in existing:
+                        headers.append((key, value))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_security_headers)
+
+
 app = FastAPI(
     title="AI Journaling API",
     description="Clean Architecture backend engine for Word Journaling.",
-    version="1.1.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -174,8 +205,9 @@ cors_origin_regex: Optional[str] = (
     else (env_origin_regex.strip() or None)
 )
 
-# Register inner catch-all middleware FIRST so CORSMiddleware (added LAST) wraps it outermost.
+# Register inner middlewares FIRST so CORSMiddleware (added LAST) wraps everything outermost.
 app.add_middleware(ErrorHandlingMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -183,7 +215,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Total-Count", "Content-Disposition"],
+    expose_headers=["X-Total-Count", "Content-Disposition", "Retry-After"],
     max_age=3600,
 )
 

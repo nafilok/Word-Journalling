@@ -754,7 +754,7 @@ def _build_insights(
         )
     elif trend_direction == "declining" and sentiment_delta is not None:
         insights.append(
-            f"Your average sentiment dipped by {sentiment_delta:.2f} compared to the previous {days}-day window "
+            f"Your average sentiment dipped by {abs(sentiment_delta):.2f} compared to the previous {days}-day window "
             f"(from {previous_avg_sentiment:+.2f} to {avg_sentiment:+.2f})."
         )
     elif trend_direction == "steady" and sentiment_delta is not None:

@@ -1,24 +1,40 @@
 export const DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
 
+const ACCESS_TOKEN_STORAGE_KEY = "token";
+const REFRESH_TOKEN_STORAGE_KEY = "refresh_token";
+const DRAFT_STORAGE_KEY = "word_journaling_draft_v1";
+
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_RETRY_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
 const MAX_RETRY_DELAY_MS = 8_000;
 const WARMUP_TIMEOUT_MS = 60_000;
 const WARMUP_COOLDOWN_MS = 60_000;
+const LOGOUT_TIMEOUT_MS = 5_000;
 
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const RETRYABLE_STATUS_CODES = new Set([408, 502, 503, 504]);
 const PUBLIC_AUTH_PATHS = new Set([
   "/api/auth/login",
   "/api/auth/register",
+  "/api/auth/refresh",
+  "/api/auth/logout",
+  "/api/auth/forgot-password",
+  "/api/auth/reset-password",
   "/health",
+]);
+const CREDENTIAL_AUTH_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/refresh",
+  "/api/auth/logout",
+  "/api/auth/change-password",
 ]);
 
 export interface ApiErrorOptions {
   status?: number;
   isNetworkError?: boolean;
   isTimeout?: boolean;
+  retryAfterSeconds?: number;
   cause?: unknown;
 }
 
@@ -26,6 +42,7 @@ export class ApiError extends Error {
   readonly status?: number;
   readonly isNetworkError: boolean;
   readonly isTimeout: boolean;
+  readonly retryAfterSeconds?: number;
 
   constructor(message: string, options: ApiErrorOptions = {}) {
     super(
@@ -36,6 +53,7 @@ export class ApiError extends Error {
     this.status = options.status;
     this.isNetworkError = Boolean(options.isNetworkError);
     this.isTimeout = Boolean(options.isTimeout);
+    this.retryAfterSeconds = options.retryAfterSeconds;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
@@ -107,10 +125,17 @@ export function getClientTimezoneParams(): ClientTimezoneParams {
   return { tz, tz_offset };
 }
 
-function isPublicAuthPath(endpoint: string): boolean {
+function normalizeEndpointPath(endpoint: string): string {
   const withoutQuery = endpoint.trim().split("?")[0].split("#")[0];
-  const normalized = `/${withoutQuery.replace(/^\/+/, "").replace(/\/+$/, "")}`;
-  return PUBLIC_AUTH_PATHS.has(normalized);
+  return `/${withoutQuery.replace(/^\/+/, "").replace(/\/+$/, "")}`;
+}
+
+function isPublicAuthPath(endpoint: string): boolean {
+  return PUBLIC_AUTH_PATHS.has(normalizeEndpointPath(endpoint));
+}
+
+function shouldIncludeCredentials(endpoint: string): boolean {
+  return CREDENTIAL_AUTH_PATHS.has(normalizeEndpointPath(endpoint));
 }
 
 function getStoredToken(): string | null {
@@ -118,9 +143,49 @@ function getStoredToken(): string | null {
     return null;
   }
   try {
-    return localStorage.getItem("token");
+    return localStorage.getItem(ACCESS_TOKEN_STORAGE_KEY);
   } catch {
     return null;
+  }
+}
+
+export function getStoredRefreshToken(): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    return localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveAuthTokens(
+  accessToken: string,
+  refreshToken?: string | null
+): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    localStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, accessToken);
+    if (typeof refreshToken === "string" && refreshToken.trim().length > 0) {
+      localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
+    }
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
+export function clearAuthTokens(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    localStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -197,13 +262,40 @@ function sleepWithSignal(
   });
 }
 
-function extractErrorMessage(errorData: unknown, status: number): string {
+function parseRetryAfterSeconds(headerValue: string | null): number | undefined {
+  if (!headerValue) {
+    return undefined;
+  }
+  const trimmed = headerValue.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const numeric = Number(trimmed);
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return Math.ceil(numeric);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const diffSeconds = Math.ceil((dateMs - Date.now()) / 1_000);
+    if (diffSeconds > 0) {
+      return diffSeconds;
+    }
+  }
+  return undefined;
+}
+
+function extractErrorMessage(
+  errorData: unknown,
+  status: number,
+  retryAfterSeconds?: number
+): string {
+  let detailMessage: string | null = null;
+
   if (errorData && typeof errorData === "object" && "detail" in errorData) {
     const detail = (errorData as { detail: unknown }).detail;
     if (typeof detail === "string" && detail.trim().length > 0) {
-      return detail;
-    }
-    if (Array.isArray(detail)) {
+      detailMessage = detail.trim();
+    } else if (Array.isArray(detail)) {
       const messages = detail
         .map((item) => {
           if (item && typeof item === "object" && "msg" in item) {
@@ -214,12 +306,32 @@ function extractErrorMessage(errorData: unknown, status: number): string {
         })
         .filter((msg): msg is string => Boolean(msg));
       if (messages.length > 0) {
-        return messages.join(", ");
+        detailMessage = messages.join(", ");
       }
+    } else if (typeof detail === "object" && detail !== null) {
+      detailMessage = JSON.stringify(detail);
     }
-    if (typeof detail === "object" && detail !== null) {
-      return JSON.stringify(detail);
+  }
+
+  if (status === 429) {
+    if (retryAfterSeconds !== undefined) {
+      const unit = retryAfterSeconds === 1 ? "second" : "seconds";
+      if (detailMessage && /\d+\s*second/i.test(detailMessage)) {
+        return detailMessage;
+      }
+      if (detailMessage) {
+        const cleaned = detailMessage.replace(/\.+$/, "");
+        return `${cleaned}. Please wait ${retryAfterSeconds} ${unit} and try again.`;
+      }
+      return `Too many requests. Please wait ${retryAfterSeconds} ${unit} and try again.`;
     }
+    return (
+      detailMessage ?? "Too many requests. Please wait a moment and try again."
+    );
+  }
+
+  if (detailMessage) {
+    return detailMessage;
   }
 
   if (status === 502 || status === 503 || status === 504) {
@@ -306,6 +418,113 @@ function parseFilenameFromContentDisposition(
   return fallbackFilename;
 }
 
+let refreshInFlight: Promise<string | null> | null = null;
+
+async function refreshAccessToken(failedToken: string | null): Promise<string | null> {
+  // If another concurrent request already rotated the token, reuse it immediately
+  const latestStored = getStoredToken();
+  if (failedToken && latestStored && latestStored !== failedToken) {
+    return latestStored;
+  }
+
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+
+  const storedRefresh = getStoredRefreshToken();
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, DEFAULT_TIMEOUT_MS);
+
+  const requestInit: RequestInit = {
+    method: "POST",
+    credentials: "include",
+    signal: controller.signal,
+  };
+
+  if (storedRefresh) {
+    requestInit.headers = { "Content-Type": "application/json" };
+    requestInit.body = JSON.stringify({ refresh_token: storedRefresh });
+  }
+
+  refreshInFlight = fetch(buildApiUrl("/api/auth/refresh"), requestInit)
+    .then(async (response) => {
+      if (!response.ok) {
+        clearAuthTokens();
+        return null;
+      }
+
+      const data = (await response.json().catch(() => null)) as {
+        access_token?: unknown;
+        refresh_token?: unknown;
+      } | null;
+
+      if (
+        !data ||
+        typeof data.access_token !== "string" ||
+        data.access_token.trim().length === 0
+      ) {
+        clearAuthTokens();
+        return null;
+      }
+
+      const nextRefresh =
+        typeof data.refresh_token === "string" ? data.refresh_token : undefined;
+      saveAuthTokens(data.access_token, nextRefresh);
+      return data.access_token;
+    })
+    .catch(() => {
+      clearAuthTokens();
+      return null;
+    })
+    .finally(() => {
+      clearTimeout(timer);
+      refreshInFlight = null;
+    });
+
+  return refreshInFlight;
+}
+
+export function resetAuthRefreshState(): void {
+  refreshInFlight = null;
+}
+
+export async function logoutSession(): Promise<void> {
+  const storedRefresh = getStoredRefreshToken();
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, LOGOUT_TIMEOUT_MS);
+
+  try {
+    const requestInit: RequestInit = {
+      method: "POST",
+      credentials: "include",
+      signal: controller.signal,
+    };
+    if (storedRefresh) {
+      requestInit.headers = { "Content-Type": "application/json" };
+      requestInit.body = JSON.stringify({ refresh_token: storedRefresh });
+    }
+    const response = await fetch(buildApiUrl("/api/auth/logout"), requestInit);
+    response.body?.cancel?.().catch(() => {});
+  } catch {
+    // Best-effort logout: swallow network/server errors and still clear local state
+  } finally {
+    clearTimeout(timer);
+    clearAuthTokens();
+    resetAuthRefreshState();
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+}
+
 interface ParseContext {
   callerSignal?: AbortSignal | null;
   didTimeout: () => boolean;
@@ -329,6 +548,7 @@ async function requestWithRetry<R>(
   } = options;
 
   const headers = new Headers(optionHeaders);
+  const callerProvidedAuth = headers.has("Authorization");
 
   if (
     shouldAttachJsonContentType(fetchOptions.body) &&
@@ -337,20 +557,30 @@ async function requestWithRetry<R>(
     headers.set("Content-Type", "application/json");
   }
 
-  if (!skipAuth && !isPublicAuthPath(endpoint) && !headers.has("Authorization")) {
-    const token = getStoredToken();
-    if (token) {
-      headers.set("Authorization", `Bearer ${token}`);
+  let sentToken: string | null = null;
+  const shouldAttachAuth =
+    !skipAuth && !isPublicAuthPath(endpoint) && !callerProvidedAuth;
+
+  if (shouldAttachAuth) {
+    sentToken = getStoredToken();
+    if (sentToken) {
+      headers.set("Authorization", `Bearer ${sentToken}`);
     }
   }
 
-  const hasHeaders = Array.from(headers.keys()).length > 0;
+  const credentials =
+    fetchOptions.credentials ??
+    (shouldIncludeCredentials(endpoint) ? "include" : undefined);
+
   const method = (fetchOptions.method ?? "GET").toUpperCase();
   const shouldRetry =
     retry !== undefined ? retry : IDEMPOTENT_METHODS.has(method);
   const totalAttempts = shouldRetry
     ? Math.max(1, maxAttempts ?? DEFAULT_RETRY_MAX_ATTEMPTS)
     : 1;
+
+  const canAutoRefresh = shouldAttachAuth;
+  let hasAttemptedRefresh = false;
 
   const url = buildApiUrl(endpoint);
 
@@ -384,7 +614,10 @@ async function requestWithRetry<R>(
         ...fetchOptions,
         signal: attemptController.signal,
       };
-      if (hasHeaders) {
+      if (credentials !== undefined) {
+        requestInit.credentials = credentials;
+      }
+      if (Array.from(headers.keys()).length > 0) {
         requestInit.headers = headers;
       }
 
@@ -415,6 +648,34 @@ async function requestWithRetry<R>(
 
     try {
       if (!response.ok) {
+        // Automatic single-flight token refresh & one-time replay on 401
+        if (response.status === 401 && canAutoRefresh && !hasAttemptedRefresh) {
+          hasAttemptedRefresh = true;
+          const errorData = await response.json().catch(() => null);
+          const originalErrorMessage = extractErrorMessage(errorData, 401);
+
+          if (timer) clearTimeout(timer);
+          callerSignal?.removeEventListener("abort", onCallerAbort);
+
+          const refreshedToken = await refreshAccessToken(sentToken);
+          if (callerSignal?.aborted) {
+            throw getCallerAbortError(callerSignal);
+          }
+
+          if (refreshedToken) {
+            sentToken = refreshedToken;
+            headers.set("Authorization", `Bearer ${refreshedToken}`);
+            attempt -= 1;
+            continue;
+          }
+
+          throw new ApiError(originalErrorMessage, {
+            status: 401,
+            isNetworkError: false,
+            isTimeout: false,
+          });
+        }
+
         const canRetry =
           shouldRetry &&
           RETRYABLE_STATUS_CODES.has(response.status) &&
@@ -433,12 +694,21 @@ async function requestWithRetry<R>(
           continue;
         }
 
+        const retryAfterSeconds =
+          response.status === 429
+            ? parseRetryAfterSeconds(response.headers.get("Retry-After"))
+            : undefined;
         const errorData = await response.json().catch(() => null);
-        const errorMessage = extractErrorMessage(errorData, response.status);
+        const errorMessage = extractErrorMessage(
+          errorData,
+          response.status,
+          retryAfterSeconds
+        );
         throw new ApiError(errorMessage, {
           status: response.status,
           isNetworkError: false,
           isTimeout: response.status === 408,
+          retryAfterSeconds,
         });
       }
 

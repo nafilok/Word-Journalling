@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
-import { apiFetch, isAbortError, warmUpBackend } from '@/lib/api';
-import { TokenResponse } from '@/types/auth';
+import { apiFetch, isAbortError, saveAuthTokens, warmUpBackend } from '@/lib/api';
+import { LoginResponse } from '@/types/auth';
 import ThemeToggle from '@/components/theme/ThemeToggle';
 
 export default function LoginPage() {
@@ -53,7 +53,7 @@ export default function LoginPage() {
     }, 3_000);
 
     try {
-      const data = await apiFetch<TokenResponse>('/api/auth/login', {
+      const data = await apiFetch<LoginResponse>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
         skipAuth: true,
@@ -73,8 +73,8 @@ export default function LoginPage() {
         slowTimerRef.current = null;
       }
 
-      // Persist JWT access token in localStorage
-      localStorage.setItem('token', data.access_token);
+      // Persist JWT access & refresh tokens
+      saveAuthTokens(data.access_token, data.refresh_token);
       setStatusMessage('Signed in! Opening your journal...');
 
       // Keep loading state active through navigation to prevent flicker or double-submit
@@ -163,12 +163,20 @@ export default function LoginPage() {
             </div>
 
             <div>
-              <label
-                htmlFor="login-password"
-                className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
-              >
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="login-password"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Password
+                </label>
+                <Link
+                  href="/forgot-password"
+                  className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  Forgot password?
+                </Link>
+              </div>
               <input
                 id="login-password"
                 type="password"

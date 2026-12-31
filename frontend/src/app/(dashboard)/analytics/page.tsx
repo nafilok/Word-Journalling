@@ -6,11 +6,12 @@ import Link from 'next/link';
 import {
   ApiError,
   apiFetch,
+  clearAuthTokens,
   getClientTimezoneParams,
   isAbortError,
+  logoutSession,
 } from '@/lib/api';
 import {
-  DRAFT_STORAGE_KEY,
   formatCalendarDateLabel,
   getMoodOption,
 } from '@/lib/journal';
@@ -60,11 +61,7 @@ export default function AnalyticsPage() {
   const [error, setError] = useState('');
 
   const handleUnauthorized = useCallback(() => {
-    try {
-      localStorage.removeItem('token');
-    } catch {
-      // Ignore storage errors
-    }
+    clearAuthTokens();
     router.replace('/login');
   }, [router]);
 
@@ -147,13 +144,8 @@ export default function AnalyticsPage() {
     };
   }, [period, activeRequestKey, handleUnauthorized]);
 
-  const handleLogout = () => {
-    try {
-      localStorage.removeItem('token');
-      localStorage.removeItem(DRAFT_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
+  const handleLogout = async () => {
+    await logoutSession();
     router.push('/login');
   };
 

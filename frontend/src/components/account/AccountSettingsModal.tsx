@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ApiError, apiFetch } from '@/lib/api';
-import type { MessageResponse, UserProfile } from '@/types/auth';
+import { ApiError, apiFetch, saveAuthTokens } from '@/lib/api';
+import type { ChangePasswordResponse, UserProfile } from '@/types/auth';
 
 export interface AccountSettingsModalProps {
   user: UserProfile;
@@ -148,13 +148,19 @@ export default function AccountSettingsModal({
     setIsChangingPassword(true);
 
     try {
-      const result = await apiFetch<MessageResponse>('/api/auth/change-password', {
-        method: 'POST',
-        body: JSON.stringify({
-          current_password: currentPassword,
-          new_password: newPassword,
-        }),
-      });
+      const result = await apiFetch<ChangePasswordResponse>(
+        '/api/auth/change-password',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            current_password: currentPassword,
+            new_password: newPassword,
+          }),
+        }
+      );
+      if (result?.access_token) {
+        saveAuthTokens(result.access_token, result.refresh_token);
+      }
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');

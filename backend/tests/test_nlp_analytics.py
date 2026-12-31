@@ -28,6 +28,7 @@ from app.core.nlp import (
 )
 from app.infrastructure import main as main_module
 from app.infrastructure.api import analytics as analytics_module
+from app.infrastructure.rate_limit import reset_rate_limiter
 
 PROD_ORIGIN = "https://word-journalling.vercel.app"
 
@@ -401,6 +402,7 @@ class TestWeatherClient(unittest.TestCase):
 
 class TestAnalyticsAndWeatherEndpoints(unittest.TestCase):
     def setUp(self):
+        reset_rate_limiter()
         self.engine = create_engine(
             "sqlite:///:memory:",
             connect_args={"check_same_thread": False},

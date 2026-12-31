@@ -22,6 +22,7 @@ from app.adapters.database.session import Base, get_db
 from app.core import security
 from app.infrastructure import main as main_module
 from app.infrastructure.api import auth as auth_module
+from app.infrastructure.rate_limit import reset_rate_limiter
 
 PROD_ORIGIN = "https://word-journalling.vercel.app"
 
@@ -99,6 +100,7 @@ class TrackingSession:
         self.user_obj = user_obj
         self.events: list[str] = []
         self.updates: list[dict] = []
+        self.added: list = []
 
     def query(self, *_args, **_kwargs):
         self.events.append("query")
@@ -120,6 +122,13 @@ class TrackingSession:
 
         return _Query()
 
+    def add(self, obj):
+        self.events.append("add")
+        self.added.append(obj)
+
+    def refresh(self, _obj):
+        self.events.append("refresh")
+
     def rollback(self):
         self.events.append("rollback")
 
@@ -132,6 +141,7 @@ class TrackingSession:
 
 class TestAccountProfileAndCalendar(unittest.TestCase):
     def setUp(self):
+        reset_rate_limiter()
         self.engine = create_engine(
             "sqlite:///:memory:",
             connect_args={"check_same_thread": False},
@@ -333,7 +343,7 @@ class TestAccountProfileAndCalendar(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertEqual(json.loads(body)["detail"], "Current password is incorrect.")
 
-        # Successful change password -> 200
+        # Successful change password -> 200 with fresh tokens
         code, _, body = run_request(
             main_module.app,
             "POST",
@@ -342,7 +352,12 @@ class TestAccountProfileAndCalendar(unittest.TestCase):
             json_body={"current_password": "AlicePass123!", "new_password": "BrandNewPass99!"},
         )
         self.assertEqual(code, 200)
-        self.assertEqual(json.loads(body), {"message": "Password updated successfully."})
+        change_payload = json.loads(body)
+        self.assertEqual(change_payload["message"], "Password updated successfully.")
+        self.assertTrue(change_payload["access_token"])
+        self.assertTrue(change_payload["refresh_token"])
+        self.assertEqual(change_payload["token_type"], "bearer")
+        self.assertGreater(change_payload["expires_in"], 0)
 
         # Old password can no longer log in
         code, _, _ = run_request(
@@ -378,12 +393,13 @@ class TestAccountProfileAndCalendar(unittest.TestCase):
             username="spyuser",
             email="spy@example.com",
             password_hash=security.hash_password("OldSecret123!"),
+            token_version=1,
             created_at=datetime(2026, 4, 1, 10, 0, 0),
         )
         spy_db = TrackingSession(user_obj)
         main_module.app.dependency_overrides[get_db] = lambda: spy_db
 
-        token = security.create_access_token(subject=str(uid))
+        token = security.create_access_token(subject=str(uid), token_version=1)
         real_verify = auth_module.verify_password
         real_hash = auth_module.get_password_hash
 
@@ -408,7 +424,10 @@ class TestAccountProfileAndCalendar(unittest.TestCase):
             )
 
         self.assertEqual(code, 200)
-        self.assertEqual(json.loads(body), {"message": "Password updated successfully."})
+        payload = json.loads(body)
+        self.assertEqual(payload["message"], "Password updated successfully.")
+        self.assertTrue(payload["access_token"])
+        self.assertTrue(payload["refresh_token"])
 
         rollback_idx = spy_db.events.index("rollback")
         verify_idx = spy_db.events.index("verify_password")
@@ -417,8 +436,9 @@ class TestAccountProfileAndCalendar(unittest.TestCase):
         self.assertLess(rollback_idx, verify_idx)
         self.assertLess(verify_idx, hash_idx)
         self.assertLess(hash_idx, update_idx)
-        self.assertEqual(len(spy_db.updates), 1)
-        self.assertTrue(spy_db.updates[0]["password_hash"].startswith("$2b$10$"))
+        password_updates = [u for u in spy_db.updates if "password_hash" in u]
+        self.assertEqual(len(password_updates), 1)
+        self.assertTrue(password_updates[0]["password_hash"].startswith("$2b$10$"))
 
     def test_calendar_word_count_and_deterministic_mood_tie_breaking(self):
         # Day 1 (2026-05-03 in UTC+7): single entry -> 7 words, happy

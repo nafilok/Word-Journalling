@@ -1,14 +1,21 @@
 import './globals.css';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Inter } from 'next/font/google';
 import { THEME_INIT_SCRIPT } from '@/lib/theme';
 import { ThemeProvider } from '@/components/theme/ThemeProvider';
+import PwaSupport from '@/components/pwa/PwaSupport';
 
 const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
   title: 'Word Journaling',
-  description: 'A calm daily journaling app for reflections, mood tracking, and writing streaks.',
+  description:
+    'A calm daily journaling app for reflections, mood tracking, writing streaks, and wellbeing analytics.',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'default',
+    title: 'Word Journaling',
+  },
   icons: {
     icon: [
       { url: '/icon.svg', type: 'image/svg+xml' },
@@ -16,6 +23,13 @@ export const metadata: Metadata = {
     shortcut: '/icon.svg',
     apple: '/icon.svg',
   },
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#f8fafc' },
+    { media: '(prefers-color-scheme: dark)', color: '#020617' },
+  ],
 };
 
 export default function RootLayout({
@@ -31,7 +45,10 @@ export default function RootLayout({
       <body
         className={`${inter.className} bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased transition-colors`}
       >
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          <PwaSupport />
+          {children}
+        </ThemeProvider>
       </body>
     </html>
   );

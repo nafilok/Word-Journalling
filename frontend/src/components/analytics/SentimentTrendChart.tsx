@@ -63,7 +63,10 @@ export default function SentimentTrendChart({
                 {activePoint.entryCount === 1 ? 'entry' : 'entries'}
               </span>
               <span aria-hidden="true">·</span>
-              <span>{activePoint.wordCount} words</span>
+              <span>
+                {activePoint.wordCount}{' '}
+                {activePoint.wordCount === 1 ? 'word' : 'words'}
+              </span>
             </span>
           ) : (
             <span className="text-[11px] text-slate-400 dark:text-slate-500">
@@ -187,7 +190,7 @@ export default function SentimentTrendChart({
                     fill="transparent"
                     tabIndex={0}
                     role="button"
-                    aria-label={`${pt.shortDate}: sentiment ${formatSentimentScore(pt.avgSentiment)}, ${pt.entryCount} ${pt.entryCount === 1 ? 'entry' : 'entries'}, ${pt.wordCount} words`}
+                    aria-label={`${pt.shortDate}: sentiment ${formatSentimentScore(pt.avgSentiment)}, ${pt.entryCount} ${pt.entryCount === 1 ? 'entry' : 'entries'}, ${pt.wordCount} ${pt.wordCount === 1 ? 'word' : 'words'}`}
                     onMouseEnter={() => setHoveredIndex(idx)}
                     onFocus={() => setHoveredIndex(idx)}
                     onBlur={() => setHoveredIndex(null)}

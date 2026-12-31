@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import type { UserProfile } from '@/types/auth';
@@ -9,7 +10,7 @@ export interface DashboardHeaderProps {
   activeTab: 'journal' | 'analytics';
   user: UserProfile | null;
   onOpenAccountSettings: () => void;
-  onSignOut: () => void;
+  onSignOut: () => void | Promise<void>;
 }
 
 export default function DashboardHeader({
@@ -18,7 +19,18 @@ export default function DashboardHeader({
   onOpenAccountSettings,
   onSignOut,
 }: DashboardHeaderProps) {
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const userInitial = user ? (user.username.trim()[0] ?? '?').toUpperCase() : '';
+
+  const handleSignOutClick = async () => {
+    if (isSigningOut) return;
+    setIsSigningOut(true);
+    try {
+      await onSignOut();
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
 
   return (
     <header className="no-print bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-20 transition-colors">
@@ -88,10 +100,11 @@ export default function DashboardHeader({
 
           <button
             type="button"
-            onClick={onSignOut}
-            className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-rose-400 transition px-1.5 py-1"
+            disabled={isSigningOut}
+            onClick={() => void handleSignOutClick()}
+            className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-rose-400 transition px-1.5 py-1 disabled:opacity-50"
           >
-            Sign Out
+            {isSigningOut ? 'Signing out...' : 'Sign Out'}
           </button>
         </div>
       </div>

@@ -7,7 +7,12 @@ from uuid import UUID
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.adapters.database.models import JournalEntryModel, UserModel
+from app.adapters.database.models import (
+    JournalEntryModel,
+    PasswordResetTokenModel,
+    RefreshTokenModel,
+    UserModel,
+)
 from app.core.timezones import utc_now_naive
 
 
@@ -64,6 +69,113 @@ class UserRepository:
             {"password_hash": password_hash}
         )
         self.db.commit()
+
+    def increment_token_version(self, user_id: Union[UUID, str]) -> int:
+        uid = _coerce_uuid(user_id)
+        user = self.get_by_id(uid)
+        if not user:
+            return 1
+        next_version = int(getattr(user, "token_version", 1) or 1) + 1
+        user.token_version = next_version
+        self.db.commit()
+        return next_version
+
+
+class RefreshTokenRepository:
+    """Repository isolating database I/O operations for 'refresh_tokens'."""
+
+    def __init__(self, db: Session):
+        self.db = db
+
+    def create(
+        self,
+        user_id: Union[UUID, str],
+        token_hash: str,
+        expires_at: datetime,
+    ) -> RefreshTokenModel:
+        record = RefreshTokenModel(
+            user_id=_coerce_uuid(user_id),
+            token_hash=token_hash,
+            expires_at=expires_at,
+            created_at=utc_now_naive(),
+        )
+        self.db.add(record)
+        self.db.commit()
+        self.db.refresh(record)
+        return record
+
+    def get_by_token_hash(self, token_hash: str) -> Optional[RefreshTokenModel]:
+        return (
+            self.db.query(RefreshTokenModel)
+            .filter(RefreshTokenModel.token_hash == token_hash)
+            .first()
+        )
+
+    def revoke_token(self, record: RefreshTokenModel) -> None:
+        if record.revoked_at is None:
+            record.revoked_at = utc_now_naive()
+            self.db.commit()
+
+    def revoke_all_for_user(self, user_id: Union[UUID, str]) -> int:
+        now = utc_now_naive()
+        count = (
+            self.db.query(RefreshTokenModel)
+            .filter(
+                RefreshTokenModel.user_id == _coerce_uuid(user_id),
+                RefreshTokenModel.revoked_at.is_(None),
+            )
+            .update({"revoked_at": now})
+        )
+        self.db.commit()
+        return count
+
+
+class PasswordResetTokenRepository:
+    """Repository isolating database I/O operations for 'password_reset_tokens'."""
+
+    def __init__(self, db: Session):
+        self.db = db
+
+    def create(
+        self,
+        user_id: Union[UUID, str],
+        token_hash: str,
+        expires_at: datetime,
+    ) -> PasswordResetTokenModel:
+        record = PasswordResetTokenModel(
+            user_id=_coerce_uuid(user_id),
+            token_hash=token_hash,
+            expires_at=expires_at,
+            created_at=utc_now_naive(),
+        )
+        self.db.add(record)
+        self.db.commit()
+        self.db.refresh(record)
+        return record
+
+    def get_by_token_hash(self, token_hash: str) -> Optional[PasswordResetTokenModel]:
+        return (
+            self.db.query(PasswordResetTokenModel)
+            .filter(PasswordResetTokenModel.token_hash == token_hash)
+            .first()
+        )
+
+    def mark_used(self, record: PasswordResetTokenModel) -> None:
+        record.used_at = utc_now_naive()
+        self.db.commit()
+
+    def invalidate_unused_for_user(self, user_id: Union[UUID, str]) -> int:
+        now = utc_now_naive()
+        count = (
+            self.db.query(PasswordResetTokenModel)
+            .filter(
+                PasswordResetTokenModel.user_id == _coerce_uuid(user_id),
+                PasswordResetTokenModel.used_at.is_(None),
+            )
+            .update({"used_at": now})
+        )
+        self.db.commit()
+        return count
 
 
 class JournalRepository:

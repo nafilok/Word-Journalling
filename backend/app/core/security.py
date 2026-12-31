@@ -1,21 +1,45 @@
+from __future__ import annotations
+
+import hashlib
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Any
+from typing import Any, Optional
+
+from dotenv import load_dotenv
+from jose import JWTError, jwt
 from passlib.context import CryptContext
 from passlib.exc import UnknownHashError
-from jose import jwt, JWTError
-from dotenv import load_dotenv
 
 load_dotenv()
 
-# Konfigurasi Kriptografi dari Environment Variables
-SECRET_KEY = os.getenv("JWT_SECRET_KEY", "SUPER_SECRET_KEY_HARUS_DIGANTI_DI_PRODUCTION_123456789")
+
+def _read_positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw.strip())
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+# Cryptographic configuration from environment variables
+SECRET_KEY = os.getenv(
+    "JWT_SECRET_KEY",
+    "SUPER_SECRET_KEY_HARUS_DIGANTI_DI_PRODUCTION_123456789",
+)
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # Token berlaku selama 24 Jam
+ACCESS_TOKEN_EXPIRE_MINUTES = _read_positive_int_env("ACCESS_TOKEN_EXPIRE_MINUTES", 60)
+REFRESH_TOKEN_EXPIRE_DAYS = _read_positive_int_env("REFRESH_TOKEN_EXPIRE_DAYS", 14)
+PASSWORD_RESET_TOKEN_EXPIRE_MINUTES = _read_positive_int_env(
+    "PASSWORD_RESET_TOKEN_EXPIRE_MINUTES", 30
+)
 BCRYPT_ROUNDS = 10
 
-# Konfigurasi Hashing menggunakan Bcrypt (cost 10 untuk performa optimal di CPU terbatas;
-# hash legacy cost 12 tetap dapat diverifikasi dan akan direhash progresif saat login)
+# Bcrypt password hashing (cost 10 balances security & latency on constrained CPUs;
+# legacy cost-12 hashes remain verifiable and are progressively rehashed on login).
 pwd_context = CryptContext(
     schemes=["bcrypt"],
     bcrypt__rounds=BCRYPT_ROUNDS,
@@ -32,7 +56,7 @@ get_password_hash = hash_password
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Memvalidasi apakah plain-text password cocok dengan hash di database."""
+    """Verify a plain-text password against a stored bcrypt hash."""
     if not plain_password or not hashed_password:
         return False
     try:
@@ -42,7 +66,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 def needs_password_rehash(hashed_password: str) -> bool:
-    """Menentukan apakah hash password perlu diperbarui ke konfigurasi rounds saat ini."""
+    """Determine whether a stored password hash should be updated to current rounds."""
     if not hashed_password:
         return False
     try:
@@ -51,24 +75,42 @@ def needs_password_rehash(hashed_password: str) -> bool:
         return False
 
 
-def create_access_token(subject: Any, expires_delta: Optional[timedelta] = None) -> str:
-    """Membangkitkan JSON Web Token (JWT) secara digital."""
+def generate_opaque_token() -> str:
+    """Generate a cryptographically secure URL-safe opaque token."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_opaque_token(token: str) -> str:
+    """Compute a hex SHA-256 digest of an opaque token for safe DB storage."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_access_token(
+    subject: Any,
+    expires_delta: Optional[timedelta] = None,
+    token_version: Optional[int] = None,
+) -> str:
+    """Create a signed JWT access token embedding subject, token type, and optional token_version."""
     now = datetime.now(timezone.utc)
     if expires_delta:
         expire = now + expires_delta
     else:
         expire = now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    
-    # Payload menyimpan klaim identitas (sub = subject / user_id)
-    to_encode = {"exp": expire, "sub": str(subject)}
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+
+    to_encode: dict[str, Any] = {
+        "exp": expire,
+        "sub": str(subject),
+        "type": "access",
+    }
+    if token_version is not None:
+        to_encode["tv"] = int(token_version)
+
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
 def decode_access_token(token: str) -> Optional[dict]:
-    """Mendekode dan memvalidasi integritas digital JWT."""
+    """Decode and validate JWT signature and expiration."""
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
     except JWTError:
         return None

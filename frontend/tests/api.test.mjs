@@ -8,17 +8,25 @@ import {
   apiFetch,
   apiFetchWithMeta,
   buildApiUrl,
+  clearAuthTokens,
   getClientTimezoneParams,
+  getStoredRefreshToken,
   isAbortError,
+  logoutSession,
   normalizeBaseUrl,
+  resetAuthRefreshState,
   resetWarmUpState,
+  saveAuthTokens,
   warmUpBackend,
 } from "../src/lib/api.ts";
 
-function installMockWindow(token = null) {
+function installMockWindow(token = null, refreshToken = null) {
   const storage = new Map();
   if (token !== null) {
     storage.set("token", token);
+  }
+  if (refreshToken !== null) {
+    storage.set("refresh_token", refreshToken);
   }
   const localStorageMock = {
     getItem: (key) => (storage.has(key) ? storage.get(key) : null),
@@ -27,6 +35,7 @@ function installMockWindow(token = null) {
   };
   globalThis.window = { localStorage: localStorageMock };
   globalThis.localStorage = localStorageMock;
+  return storage;
 }
 
 function cleanupMocks(originalFetch, originalEnv) {
@@ -39,6 +48,7 @@ function cleanupMocks(originalFetch, originalEnv) {
   delete globalThis.window;
   delete globalThis.localStorage;
   resetWarmUpState();
+  resetAuthRefreshState();
 }
 
 test("normalizeBaseUrl and buildApiUrl handle trailing/leading slashes and defaults", () => {
@@ -63,7 +73,7 @@ test("normalizeBaseUrl and buildApiUrl handle trailing/leading slashes and defau
   );
 });
 
-test("headers: GET omits Content-Type, JSON POST sets it, public paths & skipAuth omit Authorization", async () => {
+test("headers & credentials: GET omits Content-Type, JSON POST sets it, public paths omit Authorization, auth cookie endpoints include credentials", async () => {
   const originalFetch = globalThis.fetch;
   const originalEnv = process.env.NEXT_PUBLIC_API_URL;
   process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com/";
@@ -85,8 +95,9 @@ test("headers: GET omits Content-Type, JSON POST sets it, public paths & skipAut
     const getHeaders = new Headers(calls[0].init?.headers);
     assert.equal(getHeaders.get("Authorization"), "Bearer stale-jwt-token");
     assert.equal(getHeaders.has("Content-Type"), false);
+    assert.equal(calls[0].init?.credentials, undefined);
 
-    // Public login POST: attaches Content-Type, omits stale Authorization even without skipAuth
+    // Public login POST: attaches Content-Type, omits stale Authorization, sets credentials: include
     await apiFetch("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ email: "a@b.com", password: "secret" }),
@@ -94,12 +105,22 @@ test("headers: GET omits Content-Type, JSON POST sets it, public paths & skipAut
     const loginHeaders = new Headers(calls[1].init?.headers);
     assert.equal(loginHeaders.get("Content-Type"), "application/json");
     assert.equal(loginHeaders.has("Authorization"), false);
+    assert.equal(calls[1].init?.credentials, "include");
+
+    // Change password POST: attaches Authorization and sets credentials: include
+    await apiFetch("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: "old", new_password: "newpassword" }),
+    });
+    const cpHeaders = new Headers(calls[2].init?.headers);
+    assert.equal(cpHeaders.get("Authorization"), "Bearer stale-jwt-token");
+    assert.equal(calls[2].init?.credentials, "include");
 
     // FormData POST: does NOT force application/json
     const fd = new FormData();
     fd.append("field", "value");
     await apiFetch("/api/upload", { method: "POST", body: fd, skipAuth: true });
-    const fdHeaders = new Headers(calls[2].init?.headers);
+    const fdHeaders = new Headers(calls[3].init?.headers);
     assert.equal(fdHeaders.has("Content-Type"), false);
     assert.equal(fdHeaders.has("Authorization"), false);
   } finally {
@@ -107,7 +128,7 @@ test("headers: GET omits Content-Type, JSON POST sets it, public paths & skipAut
   }
 });
 
-test("ApiError preserves status/flags and NEVER retries 401 or 422", async () => {
+test("ApiError preserves status/flags and NEVER retries 401 or 422 on login/validation", async () => {
   const originalFetch = globalThis.fetch;
   const originalEnv = process.env.NEXT_PUBLIC_API_URL;
   process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
@@ -165,6 +186,240 @@ test("ApiError preserves status/flags and NEVER retries 401 or 422", async () =>
       }
     );
     assert.equal(fetchCount, 1);
+  } finally {
+    cleanupMocks(originalFetch, originalEnv);
+  }
+});
+
+test("automatic single-flight token refresh on 401 replays request with rotated tokens", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEnv = process.env.NEXT_PUBLIC_API_URL;
+  process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
+  const storage = installMockWindow("expired-access", "valid-refresh-1");
+
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith("/api/auth/refresh")) {
+      assert.equal(init?.credentials, "include");
+      const parsedBody = JSON.parse(String(init?.body));
+      assert.equal(parsedBody.refresh_token, "valid-refresh-1");
+      return new Response(
+        JSON.stringify({
+          access_token: "fresh-access-2",
+          refresh_token: "valid-refresh-2",
+          token_type: "bearer",
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    const authHeader = new Headers(init?.headers).get("Authorization");
+    if (authHeader === "Bearer expired-access") {
+      return new Response(JSON.stringify({ detail: "Token expired" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    assert.equal(authHeader, "Bearer fresh-access-2");
+    return new Response(JSON.stringify([{ id: "e1", content: "Refreshed!" }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    const entries = await apiFetch("/api/entries");
+    assert.deepEqual(entries, [{ id: "e1", content: "Refreshed!" }]);
+    assert.equal(storage.get("token"), "fresh-access-2");
+    assert.equal(getStoredRefreshToken(), "valid-refresh-2");
+    assert.equal(
+      calls.filter((c) => c.url.endsWith("/api/auth/refresh")).length,
+      1
+    );
+  } finally {
+    cleanupMocks(originalFetch, originalEnv);
+  }
+});
+
+test("concurrent 401 requests share a single refresh call and both succeed on replay", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEnv = process.env.NEXT_PUBLIC_API_URL;
+  process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
+  installMockWindow("expired-concurrent", "refresh-concurrent-1");
+
+  let refreshCalls = 0;
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith("/api/auth/refresh")) {
+      refreshCalls += 1;
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(
+        JSON.stringify({
+          access_token: "fresh-concurrent-2",
+          refresh_token: "refresh-concurrent-2",
+          token_type: "bearer",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    const auth = new Headers(init?.headers).get("Authorization");
+    if (auth !== "Bearer fresh-concurrent-2") {
+      return new Response(JSON.stringify({ detail: "Expired" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url.includes("/stats")) {
+      return new Response(JSON.stringify({ total_entries: 5 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ tags: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    const [stats, tags] = await Promise.all([
+      apiFetch("/api/entries/stats"),
+      apiFetch("/api/entries/tags"),
+    ]);
+    assert.deepEqual(stats, { total_entries: 5 });
+    assert.deepEqual(tags, { tags: [] });
+    assert.equal(refreshCalls, 1);
+  } finally {
+    cleanupMocks(originalFetch, originalEnv);
+  }
+});
+
+test("refresh failure clears stored tokens and throws ApiError(401)", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEnv = process.env.NEXT_PUBLIC_API_URL;
+  process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
+  const storage = installMockWindow("bad-access", "revoked-refresh");
+
+  let refreshAttempts = 0;
+  globalThis.fetch = async (url) => {
+    if (url.endsWith("/api/auth/refresh")) {
+      refreshAttempts += 1;
+      return new Response(JSON.stringify({ detail: "Refresh token revoked" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ detail: "Invalid credentials" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    await assert.rejects(
+      () => apiFetch("/api/entries"),
+      (err) => {
+        assert.ok(err instanceof ApiError);
+        assert.equal(err.status, 401);
+        assert.equal(err.message, "Invalid credentials");
+        return true;
+      }
+    );
+    assert.equal(refreshAttempts, 1);
+    assert.equal(storage.has("token"), false);
+    assert.equal(storage.has("refresh_token"), false);
+  } finally {
+    cleanupMocks(originalFetch, originalEnv);
+  }
+});
+
+test("429 Too Many Requests is NEVER auto-retried and formats Retry-After wait seconds", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEnv = process.env.NEXT_PUBLIC_API_URL;
+  process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
+
+  let fetchCount = 0;
+  globalThis.fetch = async () => {
+    fetchCount += 1;
+    return new Response(JSON.stringify({ detail: "Too many login attempts" }), {
+      status: 429,
+      headers: {
+        "Content-Type": "application/json",
+        "Retry-After": "42",
+      },
+    });
+  };
+
+  try {
+    await assert.rejects(
+      () =>
+        apiFetch("/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ email: "a@b.com", password: "secret" }),
+          retry: true,
+          maxAttempts: 3,
+          retryBaseDelayMs: 0,
+        }),
+      (err) => {
+        assert.ok(err instanceof ApiError);
+        assert.equal(err.status, 429);
+        assert.equal(err.retryAfterSeconds, 42);
+        assert.match(err.message, /42 seconds/i);
+        return true;
+      }
+    );
+    assert.equal(fetchCount, 1);
+  } finally {
+    cleanupMocks(originalFetch, originalEnv);
+  }
+});
+
+test("logoutSession revokes refresh token via POST /api/auth/logout and clears tokens and draft", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEnv = process.env.NEXT_PUBLIC_API_URL;
+  process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
+  const storage = installMockWindow();
+  saveAuthTokens("acc-token", "ref-token");
+  storage.set("word_journaling_draft_v1", JSON.stringify({ content: "draft" }));
+
+  const logoutCalls = [];
+  globalThis.fetch = async (url, init) => {
+    logoutCalls.push({ url, init });
+    return new Response(JSON.stringify({ message: "Signed out successfully." }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    await logoutSession();
+    assert.equal(logoutCalls.length, 1);
+    assert.equal(logoutCalls[0].url, "https://backend.example.com/api/auth/logout");
+    assert.equal(logoutCalls[0].init?.credentials, "include");
+    assert.deepEqual(JSON.parse(String(logoutCalls[0].init?.body)), {
+      refresh_token: "ref-token",
+    });
+    assert.equal(storage.has("token"), false);
+    assert.equal(storage.has("refresh_token"), false);
+    assert.equal(storage.has("word_journaling_draft_v1"), false);
+
+    // Also clears cleanly even when network fails during logout
+    saveAuthTokens("acc-2", "ref-2");
+    globalThis.fetch = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await logoutSession();
+    assert.equal(storage.has("token"), false);
+    assert.equal(storage.has("refresh_token"), false);
+
+    // Direct clearAuthTokens helper check
+    saveAuthTokens("acc-3", "ref-3");
+    clearAuthTokens();
+    assert.equal(storage.has("token"), false);
+    assert.equal(storage.has("refresh_token"), false);
   } finally {
     cleanupMocks(originalFetch, originalEnv);
   }
@@ -459,7 +714,7 @@ test("apiDownload sends Authorization, returns Blob, and throws ApiError on 401"
     assert.ok(blob instanceof Blob);
     assert.equal(await blob.text(), "# My Journal\n");
 
-    // 401 error propagates as ApiError
+    // 401 error propagates as ApiError when refresh also fails
     globalThis.fetch = async () =>
       new Response(JSON.stringify({ detail: "Not authenticated" }), {
         status: 401,
