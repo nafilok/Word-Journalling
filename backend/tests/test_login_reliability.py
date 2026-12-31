@@ -688,7 +688,15 @@ class TestImportAndStartupResilience(unittest.TestCase):
     def test_initialize_database_skips_alter_table_when_emoji_column_exists(self):
         fake_inspector = MagicMock()
         fake_inspector.has_table.return_value = True
-        fake_inspector.get_columns.return_value = [{"name": "id"}, {"name": "emoji"}]
+        fake_inspector.get_columns.return_value = [
+            {"name": "id"},
+            {"name": "emoji"},
+            {"name": "title"},
+            {"name": "tags"},
+        ]
+        fake_inspector.get_indexes.return_value = [
+            {"name": "ix_entries_user_id_created_at"}
+        ]
 
         with (
             patch.object(main_module.Base.metadata, "create_all") as mock_create_all,

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import Image from 'next/image';
 import { apiFetch, isAbortError, warmUpBackend } from '@/lib/api';
 import { TokenResponse } from '@/types/auth';
 
@@ -47,7 +48,7 @@ export default function LoginPage() {
       clearTimeout(slowTimerRef.current);
     }
     slowTimerRef.current = setTimeout(() => {
-      setStatusMessage((prev) => prev || 'Menghubungkan ke server, mohon tunggu...');
+      setStatusMessage((prev) => prev || 'Connecting to server, please wait...');
     }, 3_000);
 
     try {
@@ -61,7 +62,7 @@ export default function LoginPage() {
         signal: controller.signal,
         onRetry: (attempt, maxAttempts) => {
           setStatusMessage(
-            `Server sedang aktif kembali, mencoba ulang (${attempt}/${maxAttempts})...`
+            `Server is waking up, retrying (${attempt}/${maxAttempts})...`
           );
         },
       });
@@ -71,11 +72,11 @@ export default function LoginPage() {
         slowTimerRef.current = null;
       }
 
-      // Simpan JWT Access Token ke localStorage
+      // Persist JWT access token in localStorage
       localStorage.setItem('token', data.access_token);
-      setStatusMessage('Berhasil masuk, mengalihkan ke jurnal...');
+      setStatusMessage('Signed in! Opening your journal...');
 
-      // Pertahankan loading state hingga navigasi selesai untuk mencegah flicker/double-submit
+      // Keep loading state active through navigation to prevent flicker or double-submit
       router.push('/journal');
     } catch (err: unknown) {
       if (slowTimerRef.current) {
@@ -88,7 +89,7 @@ export default function LoginPage() {
       }
 
       setStatusMessage('');
-      setError(err instanceof Error ? err.message : 'Terjadi kesalahan sistem.');
+      setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
       isSubmittingRef.current = false;
       setIsLoading(false);
     } finally {
@@ -102,13 +103,20 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
       <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 border border-slate-100">
         <div className="flex justify-center mb-3">
-          <img src="/icon.svg" alt="Journal Logo" className="w-12 h-12 rounded-xl shadow-md" />
+          <Image
+            src="/icon.svg"
+            alt="Word Journaling Logo"
+            width={48}
+            height={48}
+            unoptimized
+            className="w-12 h-12 rounded-xl shadow-md"
+          />
         </div>
         <h2 className="text-2xl font-bold text-center text-slate-800 mb-2">
-          Selamat Datang Kembali
+          Welcome Back
         </h2>
         <p className="text-sm text-center text-slate-500 mb-6">
-          Masuk untuk mencatat perkembangan harimu.
+          Sign in to capture your daily reflections.
         </p>
 
         {error && (
@@ -129,27 +137,31 @@ export default function LoginPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label htmlFor="login-email" className="block text-sm font-medium text-slate-700 mb-1">
               Email
             </label>
             <input
+              id="login-email"
               type="email"
               required
+              autoComplete="email"
               disabled={isLoading}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 disabled:bg-slate-50"
-              placeholder="nama@email.com"
+              placeholder="you@example.com"
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label htmlFor="login-password" className="block text-sm font-medium text-slate-700 mb-1">
               Password
             </label>
             <input
+              id="login-password"
               type="password"
               required
+              autoComplete="current-password"
               disabled={isLoading}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -163,14 +175,14 @@ export default function LoginPage() {
             disabled={isLoading}
             className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2.5 rounded-lg transition duration-200 disabled:opacity-50"
           >
-            {isLoading ? 'Memproses...' : 'Masuk'}
+            {isLoading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
 
         <p className="text-xs text-center text-slate-500 mt-6">
-          Belum punya akun?{' '}
+          Don&apos;t have an account?{' '}
           <Link href="/register" className="text-indigo-600 font-semibold hover:underline">
-            Daftar Sekarang
+            Create one
           </Link>
         </p>
       </div>

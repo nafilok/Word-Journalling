@@ -4,8 +4,11 @@ import assert from "node:assert/strict";
 import {
   ApiError,
   DEFAULT_API_BASE_URL,
+  apiDownload,
   apiFetch,
+  apiFetchWithMeta,
   buildApiUrl,
+  getClientTimezoneParams,
   isAbortError,
   normalizeBaseUrl,
   resetWarmUpState,
@@ -113,7 +116,7 @@ test("ApiError preserves status/flags and NEVER retries 401 or 422", async () =>
   let fetchCount = 0;
   globalThis.fetch = async () => {
     fetchCount += 1;
-    return new Response(JSON.stringify({ detail: "Email atau password salah." }), {
+    return new Response(JSON.stringify({ detail: "Invalid email or password." }), {
       status: 401,
       headers: { "Content-Type": "application/json" },
     });
@@ -135,7 +138,7 @@ test("ApiError preserves status/flags and NEVER retries 401 or 422", async () =>
         assert.equal(err.status, 401);
         assert.equal(err.isNetworkError, false);
         assert.equal(err.isTimeout, false);
-        assert.equal(err.message, "Email atau password salah.");
+        assert.equal(err.message, "Invalid email or password.");
         return true;
       }
     );
@@ -147,7 +150,7 @@ test("ApiError preserves status/flags and NEVER retries 401 or 422", async () =>
       fetchCount += 1;
       return new Response(
         JSON.stringify({
-          detail: [{ msg: "Email tidak valid" }, { msg: "Password terlalu pendek" }],
+          detail: [{ msg: "Invalid email address" }, { msg: "Password is too short" }],
         }),
         { status: 422, headers: { "Content-Type": "application/json" } }
       );
@@ -157,7 +160,7 @@ test("ApiError preserves status/flags and NEVER retries 401 or 422", async () =>
       (err) => {
         assert.ok(err instanceof ApiError);
         assert.equal(err.status, 422);
-        assert.equal(err.message, "Email tidak valid, Password terlalu pendek");
+        assert.equal(err.message, "Invalid email address, Password is too short");
         return true;
       }
     );
@@ -216,7 +219,7 @@ test("retries transient network error and 503 with onRetry callback, then succee
   }
 });
 
-test("exhausted network errors return friendly Indonesian ApiError (not raw 'Failed to fetch')", async () => {
+test("exhausted network errors return friendly English ApiError (not raw 'Failed to fetch')", async () => {
   const originalFetch = globalThis.fetch;
   const originalEnv = process.env.NEXT_PUBLIC_API_URL;
   process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
@@ -244,6 +247,7 @@ test("exhausted network errors return friendly Indonesian ApiError (not raw 'Fai
         assert.equal(err.isTimeout, false);
         assert.equal(err.status, undefined);
         assert.doesNotMatch(err.message, /Failed to fetch/i);
+        assert.match(err.message, /Unable to reach the server|offline/i);
         return true;
       }
     );
@@ -287,7 +291,7 @@ test("non-idempotent POST does NOT retry by default", async () => {
   }
 });
 
-test("per-attempt timeout retries when retryable and throws timeout ApiError; caller abort is never retried or marked as timeout", async () => {
+test("per-attempt timeout retries when retryable and throws English timeout ApiError; caller abort is never retried or marked as timeout", async () => {
   const originalFetch = globalThis.fetch;
   const originalEnv = process.env.NEXT_PUBLIC_API_URL;
   process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
@@ -306,7 +310,7 @@ test("per-attempt timeout retries when retryable and throws timeout ApiError; ca
     });
 
   try {
-    // 1. Timeout triggers retry and reports isTimeout: true
+    // 1. Timeout triggers retry and reports isTimeout: true with English copy
     await assert.rejects(
       () =>
         apiFetch("/api/entries", {
@@ -318,6 +322,7 @@ test("per-attempt timeout retries when retryable and throws timeout ApiError; ca
         assert.ok(err instanceof ApiError);
         assert.equal(err.isTimeout, true);
         assert.equal(err.isNetworkError, false);
+        assert.match(err.message, /timed out/i);
         return true;
       }
     );
@@ -360,6 +365,124 @@ test("per-attempt timeout retries when retryable and throws timeout ApiError; ca
   } finally {
     cleanupMocks(originalFetch, originalEnv);
   }
+});
+
+test("apiFetchWithMeta returns data, headers (including X-Total-Count), and status", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEnv = process.env.NEXT_PUBLIC_API_URL;
+  process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
+  installMockWindow("valid-jwt");
+
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify([{ id: "1", content: "Hello" }]), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Total-Count": "42",
+      },
+    });
+
+  try {
+    const result = await apiFetchWithMeta("/api/entries?page=1&limit=10");
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get("X-Total-Count"), "42");
+    assert.deepEqual(result.data, [{ id: "1", content: "Hello" }]);
+  } finally {
+    cleanupMocks(originalFetch, originalEnv);
+  }
+});
+
+test("empty bodies on 204 and empty 200 responses resolve cleanly as undefined, while invalid JSON throws English ApiError", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEnv = process.env.NEXT_PUBLIC_API_URL;
+  process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
+
+  try {
+    // 204 No Content
+    globalThis.fetch = async () => new Response(null, { status: 204 });
+    const res204 = await apiFetchWithMeta("/api/entries/123", { method: "DELETE" });
+    assert.equal(res204.status, 204);
+    assert.equal(res204.data, undefined);
+
+    // Empty 200 with explicit Content-Length: 0
+    globalThis.fetch = async () =>
+      new Response("", {
+        status: 200,
+        headers: { "Content-Length": "0" },
+      });
+    const resEmptyLen = await apiFetch("/api/empty-len");
+    assert.equal(resEmptyLen, undefined);
+
+    // Empty 200 with whitespace-only body and no Content-Length header
+    globalThis.fetch = async () => new Response("   \n ", { status: 200 });
+    const resEmptyText = await apiFetch("/api/empty-text");
+    assert.equal(resEmptyText, undefined);
+
+    // Invalid non-empty JSON throws English ApiError
+    globalThis.fetch = async () =>
+      new Response("<html>not json</html>", { status: 200 });
+    await assert.rejects(
+      () => apiFetch("/api/bad-json"),
+      (err) => {
+        assert.ok(err instanceof ApiError);
+        assert.equal(err.status, 200);
+        assert.match(err.message, /invalid response format/i);
+        return true;
+      }
+    );
+  } finally {
+    cleanupMocks(originalFetch, originalEnv);
+  }
+});
+
+test("apiDownload sends Authorization, returns Blob, and throws ApiError on 401", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEnv = process.env.NEXT_PUBLIC_API_URL;
+  process.env.NEXT_PUBLIC_API_URL = "https://backend.example.com";
+  installMockWindow("download-jwt");
+
+  const seenAuth = [];
+  globalThis.fetch = async (_url, init) => {
+    seenAuth.push(new Headers(init?.headers).get("Authorization"));
+    return new Response("# My Journal\n", {
+      status: 200,
+      headers: {
+        "Content-Type": "text/markdown",
+        "Content-Disposition": 'attachment; filename="journal.md"',
+      },
+    });
+  };
+
+  try {
+    const blob = await apiDownload("/api/entries/export?format=markdown", "fallback.md");
+    assert.equal(seenAuth[0], "Bearer download-jwt");
+    assert.ok(blob instanceof Blob);
+    assert.equal(await blob.text(), "# My Journal\n");
+
+    // 401 error propagates as ApiError
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: "Not authenticated" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    await assert.rejects(
+      () => apiDownload("/api/entries/export?format=json", "journal.json"),
+      (err) => err instanceof ApiError && err.status === 401 && err.message === "Not authenticated"
+    );
+  } finally {
+    cleanupMocks(originalFetch, originalEnv);
+  }
+});
+
+test("getClientTimezoneParams returns non-empty tz string and numeric tz_offset matching -getTimezoneOffset()", () => {
+  const params = getClientTimezoneParams();
+  assert.equal(typeof params.tz, "string");
+  assert.ok(params.tz.length > 0);
+  assert.equal(typeof params.tz_offset, "number");
+  assert.ok(Number.isFinite(params.tz_offset));
+
+  const expectedOffset = -new Date().getTimezoneOffset();
+  assert.equal(params.tz_offset, expectedOffset === 0 ? 0 : expectedOffset);
 });
 
 test("warmUpBackend sends CORS-simple GET /health?warmup=1, deduplicates in-flight, respects cooldown, and swallows errors", async () => {

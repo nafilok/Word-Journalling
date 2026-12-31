@@ -12,12 +12,13 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.adapters.database.migrations import run_migrations
+from app.adapters.database.session import Base, engine
 from app.infrastructure.api.auth import router as auth_router
 from app.infrastructure.api.entries import router as entries_router
-from app.adapters.database.session import engine, Base
 
-# PENTING: Impor modul models wajib ada agar SQLAlchemy memuat
-# definisi kelas UserModel dan JournalEntryModel ke dalam Base.metadata
+# IMPORTANT: Import models module so SQLAlchemy registers UserModel and
+# JournalEntryModel on Base.metadata before create_all().
 import app.adapters.database.models  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -34,25 +35,14 @@ def initialize_database(
 ) -> bool:
     """
     Best-effort schema initialization run during FastAPI lifespan (never at import time).
-    Retries briefly if PostgreSQL is waking up and avoids ACCESS EXCLUSIVE locks
-    when the `emoji` column already exists.
+    Retries briefly if PostgreSQL is waking up and delegates idempotent additive
+    migrations to `run_migrations()` without taking unnecessary table locks.
     """
     for attempt in range(1, max_attempts + 1):
         try:
             Base.metadata.create_all(bind=engine)
-
             inspector = inspect(engine)
-            if inspector.has_table("entries"):
-                existing_columns = {
-                    col["name"] for col in inspector.get_columns("entries")
-                }
-                if "emoji" not in existing_columns:
-                    with engine.begin() as conn:
-                        conn.execute(
-                            text(
-                                "ALTER TABLE entries ADD COLUMN IF NOT EXISTS emoji VARCHAR(20) DEFAULT 'happy'"
-                            )
-                        )
+            run_migrations(engine, inspector=inspector)
             logger.info("Database schema initialization succeeded on attempt %d", attempt)
             return True
         except Exception:
@@ -123,7 +113,7 @@ class ErrorHandlingMiddleware:
             response = JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={
-                    "detail": "Layanan database sedang tidak tersedia. Silakan coba lagi beberapa saat."
+                    "detail": "Database service is temporarily unavailable. Please try again shortly."
                 },
             )
             await response(scope, receive, send)
@@ -133,15 +123,15 @@ class ErrorHandlingMiddleware:
                 raise
             response = JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                content={"detail": "Terjadi kesalahan internal pada server."},
+                content={"detail": "An internal server error occurred."},
             )
             await response(scope, receive, send)
 
 
 app = FastAPI(
     title="AI Journaling API",
-    description="Backend engine berbasis Clean Architecture & Machine Learning ready.",
-    version="1.0.0",
+    description="Clean Architecture backend engine for Word Journaling.",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -152,7 +142,7 @@ async def sqlalchemy_exception_handler(_request: Request, exc: SQLAlchemyError):
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={
-            "detail": "Layanan database sedang tidak tersedia. Silakan coba lagi beberapa saat."
+            "detail": "Database service is temporarily unavailable. Please try again shortly."
         },
     )
 
@@ -162,17 +152,17 @@ async def sqlalchemy_exception_handler(_request: Request, exc: SQLAlchemyError):
 # -------------------------------------------------------------------------
 raw_origins = os.getenv("CORS_ORIGINS", "") or os.getenv("ALLOWED_ORIGINS", "")
 
-# Daftar origin dasar (Lokal & Vercel Production)
+# Base allowed origins (local development & Vercel production)
 allowed_origins = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
-    "https://word-journalling.vercel.app",  # Domain Vercel (tanpa garis miring di akhir)
+    "https://word-journalling.vercel.app",
 ]
 
-# Parsing tambahan jika ada dari Environment Variable di Render
+# Merge any additional origins configured via environment variables
 if raw_origins:
     for item in raw_origins.split(","):
-        cleaned = item.strip().rstrip("/")  # Hapus spasi dan trailing slash '/'
+        cleaned = item.strip().rstrip("/")
         if cleaned and cleaned not in allowed_origins:
             allowed_origins.append(cleaned)
 
@@ -192,6 +182,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Total-Count", "Content-Disposition"],
     max_age=3600,
 )
 
@@ -204,7 +195,7 @@ app.include_router(entries_router)
 async def root():
     return {
         "status": "ok",
-        "message": "Engine FastAPI siap menerima request!",
+        "message": "Word Journaling API is ready.",
         "docs": "/docs",
     }
 

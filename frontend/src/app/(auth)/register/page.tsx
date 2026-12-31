@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import Image from 'next/image';
 import { apiFetch, isAbortError, warmUpBackend } from '@/lib/api';
 import { UserResponse } from '@/types/auth';
 
@@ -48,7 +49,7 @@ export default function RegisterPage() {
       clearTimeout(slowTimerRef.current);
     }
     slowTimerRef.current = setTimeout(() => {
-      setStatusMessage('Menghubungkan ke server, mohon tunggu...');
+      setStatusMessage('Connecting to server, please wait...');
     }, 3_000);
 
     try {
@@ -65,9 +66,9 @@ export default function RegisterPage() {
         slowTimerRef.current = null;
       }
 
-      setStatusMessage('Pendaftaran berhasil, mengalihkan ke halaman masuk...');
+      setStatusMessage('Account created! Redirecting to sign in...');
 
-      // Setelah berhasil daftar, arahkan pengguna ke login
+      // Redirect to login after successful registration
       router.push('/login');
     } catch (err: unknown) {
       if (slowTimerRef.current) {
@@ -80,7 +81,7 @@ export default function RegisterPage() {
       }
 
       setStatusMessage('');
-      setError(err instanceof Error ? err.message : 'Pendaftaran gagal.');
+      setError(err instanceof Error ? err.message : 'Registration failed. Please try again.');
       isSubmittingRef.current = false;
       setIsLoading(false);
     } finally {
@@ -94,13 +95,20 @@ export default function RegisterPage() {
     <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
       <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 border border-slate-100">
         <div className="flex justify-center mb-3">
-          <img src="/icon.svg" alt="Journal Logo" className="w-12 h-12 rounded-xl shadow-md" />
+          <Image
+            src="/icon.svg"
+            alt="Word Journaling Logo"
+            width={48}
+            height={48}
+            unoptimized
+            className="w-12 h-12 rounded-xl shadow-md"
+          />
         </div>
         <h2 className="text-2xl font-bold text-center text-slate-800 mb-2">
-          Buat Akun Jurnal
+          Create Your Account
         </h2>
         <p className="text-sm text-center text-slate-500 mb-6">
-          Mulai perjalanan pencatatan dan analisis dirimu.
+          Start your daily writing and reflection habit.
         </p>
 
         {error && (
@@ -121,42 +129,48 @@ export default function RegisterPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label htmlFor="register-username" className="block text-sm font-medium text-slate-700 mb-1">
               Username
             </label>
             <input
+              id="register-username"
               type="text"
               required
+              autoComplete="username"
               disabled={isLoading}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 disabled:bg-slate-50"
-              placeholder="usernamekamu"
+              placeholder="yourname"
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label htmlFor="register-email" className="block text-sm font-medium text-slate-700 mb-1">
               Email
             </label>
             <input
+              id="register-email"
               type="email"
               required
+              autoComplete="email"
               disabled={isLoading}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 disabled:bg-slate-50"
-              placeholder="nama@email.com"
+              placeholder="you@example.com"
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label htmlFor="register-password" className="block text-sm font-medium text-slate-700 mb-1">
               Password
             </label>
             <input
+              id="register-password"
               type="password"
               required
+              autoComplete="new-password"
               disabled={isLoading}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -170,14 +184,14 @@ export default function RegisterPage() {
             disabled={isLoading}
             className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2.5 rounded-lg transition duration-200 disabled:opacity-50"
           >
-            {isLoading ? 'Mendaftarkan...' : 'Daftar Akun'}
+            {isLoading ? 'Creating account...' : 'Create Account'}
           </button>
         </form>
 
         <p className="text-xs text-center text-slate-500 mt-6">
-          Sudah punya akun?{' '}
+          Already have an account?{' '}
           <Link href="/login" className="text-indigo-600 font-semibold hover:underline">
-            Masuk di sini
+            Sign in
           </Link>
         </p>
       </div>

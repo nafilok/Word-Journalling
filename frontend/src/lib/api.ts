@@ -49,6 +49,17 @@ export interface ApiFetchOptions extends RequestInit {
   onRetry?: (attempt: number, maxAttempts: number) => void;
 }
 
+export interface ApiFetchResult<T> {
+  data: T;
+  headers: Headers;
+  status: number;
+}
+
+export interface ClientTimezoneParams {
+  tz: string;
+  tz_offset: number;
+}
+
 export interface WarmUpOptions {
   timeoutMs?: number;
   cooldownMs?: number;
@@ -78,6 +89,22 @@ export function buildApiUrl(endpoint: string, baseUrl?: string): string {
   const normalizedBase = normalizeBaseUrl(baseUrl ?? getApiBaseUrl());
   const cleanEndpoint = endpoint.trim().replace(/^\/+/, "");
   return `${normalizedBase}/${cleanEndpoint}`;
+}
+
+export function getClientTimezoneParams(): ClientTimezoneParams {
+  let tz = "UTC";
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (typeof resolved === "string" && resolved.trim().length > 0) {
+      tz = resolved;
+    }
+  } catch {
+    tz = "UTC";
+  }
+
+  const rawOffset = -new Date().getTimezoneOffset();
+  const tz_offset = rawOffset === 0 ? 0 : rawOffset;
+  return { tz, tz_offset };
 }
 
 function isPublicAuthPath(endpoint: string): boolean {
@@ -196,20 +223,29 @@ function extractErrorMessage(errorData: unknown, status: number): string {
   }
 
   if (status === 502 || status === 503 || status === 504) {
-    return "Server sedang aktif kembali atau sementara tidak tersedia. Silakan coba lagi beberapa saat.";
+    return "The server is waking up or temporarily unavailable. Please try again in a moment.";
   }
   if (status === 408) {
-    return "Permintaan ke server melebihi batas waktu. Silakan coba lagi.";
+    return "The request to the server timed out. Please try again.";
   }
-  return "Terjadi kesalahan pada server.";
+  if (status === 401) {
+    return "Your session has expired. Please sign in again.";
+  }
+  if (status === 403) {
+    return "You do not have permission to perform this action.";
+  }
+  if (status === 404) {
+    return "The requested item could not be found.";
+  }
+  return "Something went wrong on the server. Please try again.";
 }
 
 function buildNetworkError(cause: unknown): ApiError {
   const isOffline =
     typeof navigator !== "undefined" && navigator.onLine === false;
   const message = isOffline
-    ? "Koneksi internet terputus. Periksa jaringanmu lalu coba lagi."
-    : "Tidak dapat terhubung ke server. Server mungkin sedang aktif kembali atau koneksi sedang tidak stabil. Silakan coba lagi beberapa saat.";
+    ? "You appear to be offline. Please check your internet connection and try again."
+    : "Unable to reach the server. It may be waking up or your connection may be unstable. Please try again in a moment.";
 
   return new ApiError(message, {
     isNetworkError: true,
@@ -220,7 +256,7 @@ function buildNetworkError(cause: unknown): ApiError {
 
 function buildTimeoutError(cause: unknown): ApiError {
   return new ApiError(
-    "Koneksi ke server melebihi batas waktu. Server mungkin sedang aktif kembali, silakan coba lagi.",
+    "The connection to the server timed out. The server may be waking up—please try again.",
     {
       isNetworkError: false,
       isTimeout: true,
@@ -229,10 +265,57 @@ function buildTimeoutError(cause: unknown): ApiError {
   );
 }
 
-export async function apiFetch<T>(
+function parseFilenameFromContentDisposition(
+  headerValue: string | null,
+  fallbackFilename: string
+): string {
+  if (!headerValue) {
+    return fallbackFilename;
+  }
+
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(headerValue);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim())
+        .replace(/^["']|["']$/g, "")
+        .replace(/[/\\]/g, "_");
+      if (decoded.length > 0) {
+        return decoded;
+      }
+    } catch {
+      // Fall through to standard filename parsing
+    }
+  }
+
+  const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(headerValue);
+  if (quotedMatch?.[1]) {
+    const cleaned = quotedMatch[1].trim().replace(/[/\\]/g, "_");
+    if (cleaned.length > 0) {
+      return cleaned;
+    }
+  }
+
+  const bareMatch = /filename\s*=\s*([^;\s]+)/i.exec(headerValue);
+  if (bareMatch?.[1]) {
+    const cleaned = bareMatch[1].trim().replace(/^["']|["']$/g, "").replace(/[/\\]/g, "_");
+    if (cleaned.length > 0) {
+      return cleaned;
+    }
+  }
+
+  return fallbackFilename;
+}
+
+interface ParseContext {
+  callerSignal?: AbortSignal | null;
+  didTimeout: () => boolean;
+}
+
+async function requestWithRetry<R>(
   endpoint: string,
-  options: ApiFetchOptions = {}
-): Promise<T> {
+  options: ApiFetchOptions,
+  parseResponse: (response: Response, ctx: ParseContext) => Promise<R>
+): Promise<R> {
   const {
     skipAuth = false,
     timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -359,26 +442,10 @@ export async function apiFetch<T>(
         });
       }
 
-      if (response.status === 204) {
-        return undefined as T;
-      }
-
-      try {
-        return (await response.json()) as T;
-      } catch (parseErr: unknown) {
-        if (callerSignal?.aborted) {
-          throw getCallerAbortError(callerSignal, parseErr);
-        }
-        if (timedOut) {
-          throw buildTimeoutError(parseErr);
-        }
-        throw new ApiError("Format respons server tidak valid.", {
-          status: response.status,
-          isNetworkError: false,
-          isTimeout: false,
-          cause: parseErr,
-        });
-      }
+      return await parseResponse(response, {
+        callerSignal,
+        didTimeout: () => timedOut,
+      });
     } finally {
       if (timer) clearTimeout(timer);
       callerSignal?.removeEventListener("abort", onCallerAbort);
@@ -386,6 +453,143 @@ export async function apiFetch<T>(
   }
 
   throw buildNetworkError(new Error("Request exhausted all retry attempts."));
+}
+
+export async function apiFetchWithMeta<T>(
+  endpoint: string,
+  options: ApiFetchOptions = {}
+): Promise<ApiFetchResult<T>> {
+  return requestWithRetry<ApiFetchResult<T>>(
+    endpoint,
+    options,
+    async (response, ctx) => {
+      if (response.status === 204 || response.status === 205) {
+        return {
+          data: undefined as T,
+          headers: response.headers,
+          status: response.status,
+        };
+      }
+
+      const contentLength = response.headers.get("content-length");
+      if (contentLength !== null && contentLength.trim() === "0") {
+        response.body?.cancel?.().catch(() => {});
+        return {
+          data: undefined as T,
+          headers: response.headers,
+          status: response.status,
+        };
+      }
+
+      let rawText: string;
+      try {
+        rawText = await response.text();
+      } catch (readErr: unknown) {
+        if (ctx.callerSignal?.aborted) {
+          throw getCallerAbortError(ctx.callerSignal, readErr);
+        }
+        if (ctx.didTimeout()) {
+          throw buildTimeoutError(readErr);
+        }
+        throw new ApiError("Received an invalid response format from the server.", {
+          status: response.status,
+          isNetworkError: false,
+          isTimeout: false,
+          cause: readErr,
+        });
+      }
+
+      if (rawText.trim().length === 0) {
+        return {
+          data: undefined as T,
+          headers: response.headers,
+          status: response.status,
+        };
+      }
+
+      try {
+        return {
+          data: JSON.parse(rawText) as T,
+          headers: response.headers,
+          status: response.status,
+        };
+      } catch (parseErr: unknown) {
+        throw new ApiError("Received an invalid response format from the server.", {
+          status: response.status,
+          isNetworkError: false,
+          isTimeout: false,
+          cause: parseErr,
+        });
+      }
+    }
+  );
+}
+
+export async function apiFetch<T>(
+  endpoint: string,
+  options: ApiFetchOptions = {}
+): Promise<T> {
+  const result = await apiFetchWithMeta<T>(endpoint, options);
+  return result.data;
+}
+
+export async function apiDownload(
+  endpoint: string,
+  fallbackFilename: string,
+  options: ApiFetchOptions = {}
+): Promise<Blob> {
+  const { blob, filename } = await requestWithRetry<{
+    blob: Blob;
+    filename: string;
+  }>(endpoint, options, async (response, ctx) => {
+    let blob: Blob;
+    try {
+      blob = await response.blob();
+    } catch (readErr: unknown) {
+      if (ctx.callerSignal?.aborted) {
+        throw getCallerAbortError(ctx.callerSignal, readErr);
+      }
+      if (ctx.didTimeout()) {
+        throw buildTimeoutError(readErr);
+      }
+      throw new ApiError("Failed to download the requested file.", {
+        status: response.status,
+        isNetworkError: false,
+        isTimeout: false,
+        cause: readErr,
+      });
+    }
+
+    const filename = parseFilenameFromContentDisposition(
+      response.headers.get("Content-Disposition"),
+      fallbackFilename
+    );
+    return { blob, filename };
+  });
+
+  if (
+    typeof window !== "undefined" &&
+    typeof document !== "undefined" &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function"
+  ) {
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+    } finally {
+      setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+      }, 1_000);
+    }
+  }
+
+  return blob;
 }
 
 let warmupInFlight: Promise<boolean> | null = null;

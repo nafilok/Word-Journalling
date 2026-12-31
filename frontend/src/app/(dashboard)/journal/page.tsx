@@ -1,31 +1,288 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ApiError, apiFetch, isAbortError } from '@/lib/api';
-import { JournalEntry, JournalCreatePayload, JournalStats } from '@/types/journal';
+import Image from 'next/image';
+import {
+  ApiError,
+  apiDownload,
+  apiFetch,
+  apiFetchWithMeta,
+  getClientTimezoneParams,
+  isAbortError,
+} from '@/lib/api';
+import {
+  MOOD_OPTIONS,
+  addUniqueTags,
+  countWords,
+  formatCalendarDateLabel,
+  formatLocalDateParts,
+} from '@/lib/journal';
+import type {
+  CalendarDaySummary,
+  EmojiType,
+  JournalCalendarResponse,
+  JournalCreatePayload,
+  JournalEntry,
+  JournalStats,
+  JournalUpdatePayload,
+  TagListResponse,
+  TagSummary,
+} from '@/types/journal';
 import JournalCalendar from '@/components/journal/JournalCalendar';
+import EntryCard from '@/components/journal/EntryCard';
+import WritingPrompts from '@/components/journal/WritingPrompts';
+import TagInput from '@/components/journal/TagInput';
 
-type EmojiType = 'happy' | 'neutral' | 'sad';
+const PAGE_LIMIT = 10;
+const SEARCH_DEBOUNCE_MS = 300;
+const DRAFT_STORAGE_KEY = 'word_journaling_draft_v1';
 
-const EMOJI_OPTIONS = [
-  { id: 'happy', emoji: '😊', label: 'Senang', color: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100', activeColor: 'bg-emerald-600 text-white border-emerald-700 shadow-sm scale-105' },
-  { id: 'neutral', emoji: '😐', label: 'Biasa', color: 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100', activeColor: 'bg-amber-500 text-white border-amber-600 shadow-sm scale-105' },
-  { id: 'sad', emoji: '😢', label: 'Sedih', color: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100', activeColor: 'bg-rose-600 text-white border-rose-700 shadow-sm scale-105' },
-] as const;
+interface SavedDraft {
+  title: string;
+  content: string;
+  emoji: EmojiType;
+  tags: string[];
+}
+
+function isValidEmoji(val: unknown): val is EmojiType {
+  return val === 'happy' || val === 'neutral' || val === 'sad';
+}
+
+function buildTimezoneSearchParams(): URLSearchParams {
+  const { tz, tz_offset } = getClientTimezoneParams();
+  return new URLSearchParams({
+    tz,
+    tz_offset: String(tz_offset),
+  });
+}
 
 export default function JournalDashboardPage() {
   const router = useRouter();
+
+  // Entries & Pagination
   const [entries, setEntries] = useState<JournalEntry[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [hasReachedEnd, setHasReachedEnd] = useState(false);
+  const [isInitialLoading, setIsInitialLoading] = useState(true);
+  const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+
+  // Stats, Tags, Calendar
   const [stats, setStats] = useState<JournalStats | null>(null);
+  const [tags, setTags] = useState<TagSummary[]>([]);
+  const [calendarDays, setCalendarDays] = useState<Record<string, CalendarDaySummary>>({});
+  const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() + 1 };
+  });
+  const [loadedCalendarKey, setLoadedCalendarKey] = useState<string | null>(null);
+
+  // Composer & Draft Auto-save
+  const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [selectedEmoji, setSelectedEmoji] = useState<EmojiType>('happy');
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [composerTags, setComposerTags] = useState<string[]>([]);
+  const [composerTagInput, setComposerTagInput] = useState('');
+  const [draftSaved, setDraftSaved] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Search, Filters & Export
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [moodFilter, setMoodFilter] = useState<EmojiType | null>(null);
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   const [error, setError] = useState('');
 
-  // 1. Protected Route Guard & Initial Data Fetching
+  // Refs
+  const draftHydratedRef = useRef(false);
+  const userEditedComposerRef = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const entriesRequestVersionRef = useRef(0);
+
+  const handleUnauthorized = useCallback(() => {
+    try {
+      localStorage.removeItem('token');
+    } catch {
+      // Ignore storage errors
+    }
+    router.replace('/login');
+  }, [router]);
+
+  const buildEntriesEndpoint = useCallback(
+    (page: number) => {
+      const params = buildTimezoneSearchParams();
+      params.set('page', String(page));
+      params.set('limit', String(PAGE_LIMIT));
+      if (debouncedQuery.trim()) {
+        params.set('q', debouncedQuery.trim());
+      }
+      if (moodFilter) {
+        params.set('emoji', moodFilter);
+      }
+      if (tagFilter) {
+        params.set('tag', tagFilter);
+      }
+      if (selectedDate) {
+        params.set('date', selectedDate);
+      }
+      return `/api/entries?${params.toString()}`;
+    },
+    [debouncedQuery, moodFilter, tagFilter, selectedDate]
+  );
+
+  // Debounce search query (300ms)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQuery(searchInput);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  // Close export dropdown on outside click or Escape key
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        exportMenuRef.current &&
+        event.target instanceof Node &&
+        !exportMenuRef.current.contains(event.target)
+      ) {
+        setExportMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setExportMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [exportMenuOpen]);
+
+  // Restore saved draft from localStorage once after mount (avoids SSR hydration mismatch)
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+        if (raw && !userEditedComposerRef.current) {
+          const parsed = JSON.parse(raw) as Partial<SavedDraft>;
+          const restoredTitle = typeof parsed.title === 'string' ? parsed.title : '';
+          const restoredContent = typeof parsed.content === 'string' ? parsed.content : '';
+          const restoredEmoji: EmojiType = isValidEmoji(parsed.emoji)
+            ? parsed.emoji
+            : 'happy';
+          const restoredTags = Array.isArray(parsed.tags)
+            ? parsed.tags.filter((t): t is string => typeof t === 'string')
+            : [];
+
+          if (restoredTitle || restoredContent || restoredTags.length > 0) {
+            setTitle(restoredTitle);
+            setContent(restoredContent);
+            setSelectedEmoji(restoredEmoji);
+            setComposerTags(restoredTags);
+            setDraftSaved(true);
+          }
+        }
+      } catch {
+        // Ignore malformed localStorage draft
+      } finally {
+        draftHydratedRef.current = true;
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-save draft to localStorage whenever composer fields change
+  useEffect(() => {
+    if (!draftHydratedRef.current) return;
+
+    const hasDraft = Boolean(
+      title.trim() || content.trim() || composerTags.length > 0
+    );
+
+    try {
+      if (hasDraft) {
+        const draftPayload: SavedDraft = {
+          title,
+          content,
+          emoji: selectedEmoji,
+          tags: composerTags,
+        };
+        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draftPayload));
+      } else {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    const timer = setTimeout(() => {
+      setDraftSaved(hasDraft);
+    }, 150);
+
+    return () => clearTimeout(timer);
+  }, [title, content, selectedEmoji, composerTags]);
+
+  // Refresh stats, tags, and current calendar month in parallel
+  const refreshMetadata = useCallback(
+    async (monthOverride?: { year: number; month: number }) => {
+      const targetMonth = monthOverride ?? calendarMonth;
+      const statsParams = buildTimezoneSearchParams();
+      const calParams = buildTimezoneSearchParams();
+      calParams.set('year', String(targetMonth.year));
+      calParams.set('month', String(targetMonth.month));
+
+      const [statsResult, tagsResult, calResult] = await Promise.allSettled([
+        apiFetch<JournalStats>(`/api/entries/stats?${statsParams.toString()}`),
+        apiFetch<TagListResponse>('/api/entries/tags'),
+        apiFetch<JournalCalendarResponse>(`/api/entries/calendar?${calParams.toString()}`),
+      ]);
+
+      for (const result of [statsResult, tagsResult, calResult]) {
+        if (
+          result.status === 'rejected' &&
+          result.reason instanceof ApiError &&
+          result.reason.status === 401
+        ) {
+          handleUnauthorized();
+          return;
+        }
+      }
+
+      if (statsResult.status === 'fulfilled') {
+        setStats(statsResult.value);
+      }
+      if (tagsResult.status === 'fulfilled') {
+        setTags(tagsResult.value.tags ?? []);
+      }
+      if (calResult.status === 'fulfilled') {
+        setCalendarDays(calResult.value.days ?? {});
+        setLoadedCalendarKey(`${targetMonth.year}-${targetMonth.month}`);
+      }
+    },
+    [calendarMonth, handleUnauthorized]
+  );
+
+  // 1. Auth guard & initial stats + tags fetch
   useEffect(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     if (!token) {
@@ -35,194 +292,527 @@ export default function JournalDashboardPage() {
 
     const controller = new AbortController();
 
-    const loadInitialJournalData = async () => {
-      try {
-        // Mengambil entri jurnal & statistik streak secara bersamaan
-        const [entriesData, statsData] = await Promise.all([
-          apiFetch<JournalEntry[]>('/api/entries', { signal: controller.signal }),
-          apiFetch<JournalStats>('/api/entries/stats', { signal: controller.signal }).catch(
-            (statsErr: unknown) => {
-              if (
-                isAbortError(statsErr) ||
-                controller.signal.aborted ||
-                (statsErr instanceof ApiError && statsErr.status === 401)
-              ) {
-                throw statsErr;
-              }
-              return null;
-            }
-          ),
-        ]);
+    const loadInitialMeta = async () => {
+      const statsParams = buildTimezoneSearchParams();
+      const [statsResult, tagsResult] = await Promise.allSettled([
+        apiFetch<JournalStats>(`/api/entries/stats?${statsParams.toString()}`, {
+          signal: controller.signal,
+        }),
+        apiFetch<TagListResponse>('/api/entries/tags', {
+          signal: controller.signal,
+        }),
+      ]);
 
-        if (controller.signal.aborted) return;
-        setEntries(entriesData);
-        if (statsData) setStats(statsData);
-      } catch (err: unknown) {
-        if (isAbortError(err) || controller.signal.aborted) {
+      if (controller.signal.aborted) return;
+
+      for (const result of [statsResult, tagsResult]) {
+        if (
+          result.status === 'rejected' &&
+          !isAbortError(result.reason) &&
+          result.reason instanceof ApiError &&
+          result.reason.status === 401
+        ) {
+          handleUnauthorized();
           return;
         }
-        if (err instanceof ApiError && err.status === 401) {
-          localStorage.removeItem('token');
-          router.replace('/login');
-        } else {
-          setError(err instanceof Error ? err.message : 'Gagal memuat data jurnal.');
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsLoading(false);
-        }
+      }
+
+      if (statsResult.status === 'fulfilled') {
+        setStats(statsResult.value);
+      }
+      if (tagsResult.status === 'fulfilled') {
+        setTags(tagsResult.value.tags ?? []);
       }
     };
 
-    void loadInitialJournalData();
+    void loadInitialMeta();
 
     return () => {
       controller.abort();
     };
-  }, [router]);
+  }, [router, handleUnauthorized]);
 
-  const fetchStats = async () => {
+  // 2. Fetch monthly calendar data whenever viewed month changes
+  useEffect(() => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    if (!token) return;
+
+    const controller = new AbortController();
+    const { year, month } = calendarMonth;
+    const monthKey = `${year}-${month}`;
+
+    const loadCalendar = async () => {
+      try {
+        const params = buildTimezoneSearchParams();
+        params.set('year', String(year));
+        params.set('month', String(month));
+
+        const data = await apiFetch<JournalCalendarResponse>(
+          `/api/entries/calendar?${params.toString()}`,
+          { signal: controller.signal }
+        );
+
+        if (controller.signal.aborted) return;
+        setCalendarDays(data.days ?? {});
+        setLoadedCalendarKey(monthKey);
+      } catch (err: unknown) {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+        } else {
+          setLoadedCalendarKey(monthKey);
+        }
+      }
+    };
+
+    void loadCalendar();
+
+    return () => {
+      controller.abort();
+    };
+  }, [calendarMonth, handleUnauthorized]);
+
+  // 3. Fetch paginated & filtered entries (resets to page 1 on filter changes)
+  const activeFilterKey = JSON.stringify([
+    debouncedQuery.trim(),
+    moodFilter,
+    tagFilter,
+    selectedDate,
+    refreshNonce,
+  ]);
+
+  useEffect(() => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    if (!token) return;
+
+    const controller = new AbortController();
+    entriesRequestVersionRef.current += 1;
+
+    const loadEntries = async () => {
+      try {
+        const result = await apiFetchWithMeta<JournalEntry[]>(
+          buildEntriesEndpoint(1),
+          { signal: controller.signal }
+        );
+
+        if (controller.signal.aborted) return;
+
+        const totalHeader = result.headers.get('X-Total-Count');
+        const parsedTotal = totalHeader !== null ? Number.parseInt(totalHeader, 10) : NaN;
+        const nextTotal =
+          Number.isFinite(parsedTotal) && parsedTotal >= 0
+            ? parsedTotal
+            : result.data.length;
+
+        setEntries(result.data);
+        setTotalCount(nextTotal);
+        setCurrentPage(1);
+        setHasReachedEnd(result.data.length === 0 || result.data.length >= nextTotal);
+        setError('');
+      } catch (err: unknown) {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Failed to load journal entries. Please try again.'
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsInitialLoading(false);
+          setLoadedFilterKey(activeFilterKey);
+        }
+      }
+    };
+
+    void loadEntries();
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeFilterKey, buildEntriesEndpoint, handleUnauthorized]);
+
+  // Load More pagination handler
+  const handleLoadMore = async () => {
+    if (isLoadingMore || hasReachedEnd || entries.length >= totalCount) return;
+
+    setIsLoadingMore(true);
+    setError('');
+    const requestVersion = entriesRequestVersionRef.current;
+    const nextPage = currentPage + 1;
+
     try {
-      const statsData = await apiFetch<JournalStats>('/api/entries/stats');
-      setStats(statsData);
+      const result = await apiFetchWithMeta<JournalEntry[]>(
+        buildEntriesEndpoint(nextPage)
+      );
+
+      if (entriesRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+
+      const totalHeader = result.headers.get('X-Total-Count');
+      const parsedTotal = totalHeader !== null ? Number.parseInt(totalHeader, 10) : NaN;
+      const nextTotal =
+        Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : totalCount;
+
+      setEntries((prev) => {
+        const seenIds = new Set(prev.map((item) => item.id));
+        const uniqueNew = result.data.filter((item) => !seenIds.has(item.id));
+        return [...prev, ...uniqueNew];
+      });
+      if (Number.isFinite(parsedTotal) && parsedTotal >= 0) {
+        setTotalCount(parsedTotal);
+      }
+      setCurrentPage(nextPage);
+      if (
+        result.data.length === 0 ||
+        result.data.length < PAGE_LIMIT ||
+        nextPage * PAGE_LIMIT >= nextTotal
+      ) {
+        setHasReachedEnd(true);
+      }
     } catch (err: unknown) {
       if (err instanceof ApiError && err.status === 401) {
-        localStorage.removeItem('token');
-        router.replace('/login');
+        handleUnauthorized();
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to load more entries. Please try again.'
+        );
       }
-      // Silently ignore non-auth stats error fallback
+    } finally {
+      setIsLoadingMore(false);
     }
   };
 
-  // 2. Submit Entry Handler
+  // Composer handlers
+  const handleUsePrompt = (prompt: string) => {
+    userEditedComposerRef.current = true;
+    setContent((prev) => {
+      const trimmed = prev.trimEnd();
+      if (!trimmed) {
+        return `> ${prompt}\n\n`;
+      }
+      return `${trimmed}\n\n> ${prompt}\n\n`;
+    });
+    textareaRef.current?.focus();
+  };
+
+  const handleClearDraft = () => {
+    userEditedComposerRef.current = true;
+    setTitle('');
+    setContent('');
+    setSelectedEmoji('happy');
+    setComposerTags([]);
+    setComposerTagInput('');
+    setDraftSaved(false);
+    try {
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!content.trim()) return;
+    if (!content.trim() || isSubmitting) return;
 
     setIsSubmitting(true);
     setError('');
 
+    const finalTags = composerTagInput.trim()
+      ? addUniqueTags(composerTags, composerTagInput)
+      : composerTags;
+
     try {
-      const payload: JournalCreatePayload = { content, emoji: selectedEmoji };
-      const newEntry = await apiFetch<JournalEntry>('/api/entries', {
+      const payload: JournalCreatePayload = {
+        title: title.trim() ? title.trim() : null,
+        content,
+        emoji: selectedEmoji,
+        tags: finalTags,
+      };
+
+      await apiFetch<JournalEntry>('/api/entries', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
 
-      // Update state lokal secara reaktif (prepend) & re-fetch streak stats
-      setEntries((prev) => [newEntry, ...prev]);
-      setContent('');
-      setSelectedEmoji('happy');
-      void fetchStats();
+      handleClearDraft();
+      setRefreshNonce((prev) => prev + 1);
+      void refreshMetadata();
     } catch (err: unknown) {
       if (err instanceof ApiError && err.status === 401) {
-        localStorage.removeItem('token');
-        router.replace('/login');
+        handleUnauthorized();
       } else {
-        setError(err instanceof Error ? err.message : 'Gagal menyimpan jurnal.');
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to save your journal entry. Please try again.'
+        );
       }
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // 3. Logout Handler
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    router.push('/login');
-  };
-
-  // Helper badge metadata
-  const getEmojiBadge = (emojiKey?: string) => {
-    switch (emojiKey) {
-      case 'happy':
-        return { emoji: '😊', label: 'Senang', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
-      case 'sad':
-        return { emoji: '😢', label: 'Sedih', badgeClass: 'bg-rose-50 text-rose-700 border-rose-200' };
-      case 'neutral':
-      default:
-        return { emoji: '😐', label: 'Biasa', badgeClass: 'bg-amber-50 text-amber-700 border-amber-200' };
+  // Edit & Delete handlers passed to EntryCard
+  const handleUpdateEntry = async (id: string, payload: JournalUpdatePayload) => {
+    try {
+      const updated = await apiFetch<JournalEntry>(`/api/entries/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setEntries((prev) => prev.map((item) => (item.id === id ? updated : item)));
+      void refreshMetadata();
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      throw err;
     }
   };
 
-  // Helper format tanggal lokal YYYY-MM-DD
-  const formatLocalDate = (isoString: string) => {
-    const d = new Date(isoString);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+  const handleDeleteEntry = async (id: string) => {
+    try {
+      await apiFetch<void>(`/api/entries/${id}`, {
+        method: 'DELETE',
+      });
+      setEntries((prev) => prev.filter((item) => item.id !== id));
+      setTotalCount((prev) => Math.max(0, prev - 1));
+      setRefreshNonce((prev) => prev + 1);
+      void refreshMetadata();
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      throw err;
+    }
   };
 
-  // Set tanggal yang memiliki entri jurnal untuk kalender
-  const entryDatesSet = new Set(entries.map((e) => formatLocalDate(e.created_at)));
+  // Calendar & Date navigation handlers
+  const handleMonthChange = useCallback((year: number, month: number) => {
+    setCalendarMonth((prev) =>
+      prev.year === year && prev.month === month ? prev : { year, month }
+    );
+  }, []);
 
-  // Navigation handlers untuk berpindah hari (Previous & Next Day)
   const handlePrevDay = () => {
     if (!selectedDate) return;
-    const d = new Date(selectedDate + 'T00:00:00');
+    const d = new Date(`${selectedDate}T00:00:00`);
     d.setDate(d.getDate() - 1);
-    setSelectedDate(formatLocalDate(d.toISOString()));
+    setSelectedDate(formatLocalDateParts(d));
   };
 
   const handleNextDay = () => {
     if (!selectedDate) return;
-    const d = new Date(selectedDate + 'T00:00:00');
+    const d = new Date(`${selectedDate}T00:00:00`);
     d.setDate(d.getDate() + 1);
-    setSelectedDate(formatLocalDate(d.toISOString()));
+    setSelectedDate(formatLocalDateParts(d));
   };
 
-  // Filter entri jurnal berdasarkan tanggal kalender yang dipilih (Recall Feature)
-  const filteredEntries = selectedDate
-    ? entries.filter((e) => formatLocalDate(e.created_at) === selectedDate)
-    : entries;
+  const handleTagClick = (tag: string) => {
+    setTagFilter((prev) => (prev === tag ? null : tag));
+  };
 
-  // Mood Statistics
-  const happyCount = entries.filter((e) => e.emoji === 'happy').length;
-  const neutralCount = entries.filter((e) => e.emoji === 'neutral').length;
-  const sadCount = entries.filter((e) => e.emoji === 'sad').length;
+  const handleClearFilters = () => {
+    setSearchInput('');
+    setDebouncedQuery('');
+    setMoodFilter(null);
+    setTagFilter(null);
+    setSelectedDate(null);
+  };
+
+  // Export & Print handlers
+  const handleExport = async (format: 'markdown' | 'json') => {
+    setExportMenuOpen(false);
+    if (isExporting) return;
+
+    setIsExporting(true);
+    setError('');
+    try {
+      const params = buildTimezoneSearchParams();
+      params.set('format', format);
+      const todayStamp = formatLocalDateParts(new Date());
+      const ext = format === 'markdown' ? 'md' : 'json';
+      await apiDownload(
+        `/api/entries/export?${params.toString()}`,
+        `word-journal-${todayStamp}.${ext}`
+      );
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to export journal entries. Please try again.'
+        );
+      }
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handlePrint = () => {
+    setExportMenuOpen(false);
+    if (typeof window !== 'undefined') {
+      window.print();
+    }
+  };
+
+  const handleLogout = () => {
+    try {
+      localStorage.removeItem('token');
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    router.push('/login');
+  };
+
+  // Derived values
+  const composerWordCount = countWords(content);
+  const hasComposerDraft = Boolean(
+    title.trim() || content.trim() || composerTags.length > 0
+  );
+  const hasActiveFilters = Boolean(
+    searchInput.trim() || moodFilter || tagFilter || selectedDate
+  );
+  const isFiltering =
+    !isInitialLoading && loadedFilterKey !== null && loadedFilterKey !== activeFilterKey;
+  const isLoadingCalendar =
+    loadedCalendarKey !== `${calendarMonth.year}-${calendarMonth.month}`;
+  const hasMoreEntries = !hasReachedEnd && entries.length < totalCount;
+
+  const happyCount = stats?.mood_counts?.happy ?? 0;
+  const neutralCount = stats?.mood_counts?.neutral ?? 0;
+  const sadCount = stats?.mood_counts?.sad ?? 0;
+  const currentStreak = stats?.current_streak ?? 0;
+  const longestStreak = stats?.longest_streak ?? 0;
+  const totalEntriesCount = stats?.total_entries ?? totalCount;
+  const totalWordsCount = stats?.total_words ?? 0;
 
   return (
     <div className="min-h-screen bg-slate-50">
       {/* Header Navigation */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
-        <div className="max-w-5xl mx-auto px-4 py-4 flex justify-between items-center">
+      <header className="no-print bg-white border-b border-slate-200 sticky top-0 z-20">
+        <div className="max-w-6xl mx-auto px-4 py-4 flex justify-between items-center">
           <div className="flex items-center gap-3">
-            <img src="/icon.svg" alt="Journal Icon" className="w-8 h-8 rounded-lg shadow-sm" />
+            <Image
+              src="/icon.svg"
+              alt="Word Journaling Icon"
+              width={32}
+              height={32}
+              unoptimized
+              className="w-8 h-8 rounded-lg shadow-sm"
+            />
             <h1 className="text-xl font-bold text-slate-800">Word Journaling</h1>
           </div>
           <button
+            type="button"
             onClick={handleLogout}
             className="text-sm font-medium text-slate-600 hover:text-red-600 transition"
           >
-            Keluar
+            Sign Out
           </button>
         </div>
       </header>
 
+      {/* Print-only Document Header */}
+      <div className="print-only max-w-6xl mx-auto px-4 pt-4 pb-3 border-b border-slate-300 mb-4">
+        <h1 className="text-2xl font-bold text-slate-900">Word Journaling</h1>
+        <p className="text-xs text-slate-600 mt-1">
+          Showing {entries.length} of {totalCount}{' '}
+          {totalCount === 1 ? 'entry' : 'entries'}
+          {selectedDate ? ` · Date: ${formatCalendarDateLabel(selectedDate)}` : ''}
+          {moodFilter ? ` · Mood: ${moodFilter}` : ''}
+          {tagFilter ? ` · Tag: #${tagFilter}` : ''}
+          {debouncedQuery.trim() ? ` · Search: "${debouncedQuery.trim()}"` : ''}
+        </p>
+      </div>
+
       {/* Main Content Layout */}
-      <main className="max-w-5xl mx-auto px-4 py-8 grid grid-cols-1 md:grid-cols-3 gap-8">
-        
-        {/* Kolom Kiri: Input Form, Kalender Jurnal & Gamification */}
-        <div className="md:col-span-1 space-y-6">
-          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
-            <h2 className="text-lg font-semibold text-slate-800 mb-4">
-              Tulis Jurnal Hari Ini
-            </h2>
+      <main className="print-full-width max-w-6xl mx-auto px-4 py-8 grid grid-cols-1 lg:grid-cols-3 gap-8">
+        {/* Left Column: Composer, Calendar, Streak & Insights */}
+        <div className="no-print lg:col-span-1 space-y-6">
+          {/* Entry Composer Card */}
+          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-semibold text-slate-800">
+                Write Today&apos;s Entry
+              </h2>
+              <div className="flex items-center gap-2">
+                {draftSaved && (
+                  <span
+                    role="status"
+                    aria-live="polite"
+                    className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full"
+                  >
+                    Draft saved
+                  </span>
+                )}
+                {hasComposerDraft && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={handleClearDraft}
+                    className="text-[11px] font-medium text-slate-500 hover:text-rose-600 transition disabled:opacity-50"
+                  >
+                    Clear draft
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <WritingPrompts onUsePrompt={handleUsePrompt} disabled={isSubmitting} />
+
             <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Emoji Selection */}
+              {/* Optional Title */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-2">
-                  Reaksi Emosi Hari Ini
+                <label
+                  htmlFor="composer-title"
+                  className="block text-xs font-semibold text-slate-600 mb-1"
+                >
+                  Title <span className="font-normal text-slate-400">(optional)</span>
                 </label>
+                <input
+                  id="composer-title"
+                  type="text"
+                  maxLength={150}
+                  disabled={isSubmitting}
+                  value={title}
+                  onChange={(e) => {
+                    userEditedComposerRef.current = true;
+                    setTitle(e.target.value);
+                  }}
+                  placeholder="Give your entry a title..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-800 placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition disabled:bg-slate-50"
+                />
+              </div>
+
+              {/* Mood Selector */}
+              <div>
+                <span className="block text-xs font-semibold text-slate-600 mb-2">
+                  How are you feeling?
+                </span>
                 <div className="grid grid-cols-3 gap-2">
-                  {EMOJI_OPTIONS.map((opt) => {
+                  {MOOD_OPTIONS.map((opt) => {
                     const isSelected = selectedEmoji === opt.id;
                     return (
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setSelectedEmoji(opt.id as EmojiType)}
+                        disabled={isSubmitting}
+                        onClick={() => {
+                          userEditedComposerRef.current = true;
+                          setSelectedEmoji(opt.id);
+                        }}
                         className={`flex flex-col items-center justify-center py-2 px-1 rounded-lg border text-xs font-medium transition-all ${
                           isSelected ? opt.activeColor : opt.color
                         }`}
@@ -235,55 +825,103 @@ export default function JournalDashboardPage() {
                 </div>
               </div>
 
-              <textarea
-                rows={5}
-                required
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder="Bagaimana perasaanmu dan cerita harimu hari ini?"
-                className="w-full p-3 border border-slate-300 rounded-lg text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-sm resize-none"
-              />
+              {/* Tag Chips Input */}
+              <div>
+                <label
+                  htmlFor="composer-tags"
+                  className="block text-xs font-semibold text-slate-600 mb-1"
+                >
+                  Tags <span className="font-normal text-slate-400">(optional)</span>
+                </label>
+                <TagInput
+                  id="composer-tags"
+                  tags={composerTags}
+                  onChange={(next) => {
+                    userEditedComposerRef.current = true;
+                    setComposerTags(next);
+                  }}
+                  inputValue={composerTagInput}
+                  onInputValueChange={setComposerTagInput}
+                  disabled={isSubmitting}
+                  placeholder="e.g. gratitude, work (Enter or comma)"
+                />
+              </div>
+
+              {/* Content Textarea + Live Word Count */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="composer-content"
+                    className="block text-xs font-semibold text-slate-600"
+                  >
+                    Reflection
+                  </label>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {composerWordCount} {composerWordCount === 1 ? 'word' : 'words'}
+                  </span>
+                </div>
+                <textarea
+                  ref={textareaRef}
+                  id="composer-content"
+                  rows={6}
+                  maxLength={20000}
+                  required
+                  disabled={isSubmitting}
+                  value={content}
+                  onChange={(e) => {
+                    userEditedComposerRef.current = true;
+                    setContent(e.target.value);
+                  }}
+                  placeholder="How are you feeling today? Write freely—Markdown like **bold**, *italic*, headings, and lists is supported."
+                  className="w-full p-3 border border-slate-300 rounded-lg text-slate-800 placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-sm resize-y disabled:bg-slate-50"
+                />
+              </div>
+
               <button
                 type="submit"
                 disabled={isSubmitting || !content.trim()}
-                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2 rounded-lg transition text-sm disabled:opacity-50"
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2.5 rounded-lg transition text-sm disabled:opacity-50"
               >
-                {isSubmitting ? 'Menyimpan...' : 'Simpan Jurnal'}
+                {isSubmitting ? 'Saving...' : 'Save Entry'}
               </button>
             </form>
           </div>
 
-          {/* Opsi Kalender Interaktif (Melihat & Recall Jurnal Lama) */}
+          {/* Interactive Monthly Calendar */}
           <JournalCalendar
-            entryDates={entryDatesSet}
+            calendarDays={calendarDays}
             selectedDate={selectedDate}
             onSelectDate={setSelectedDate}
+            onMonthChange={handleMonthChange}
+            isLoading={isLoadingCalendar}
           />
 
-          {/* Gamification & Daily Streak Card */}
+          {/* Daily Writing Streak & Insights Card */}
           <div className="bg-gradient-to-br from-indigo-700 via-purple-700 to-indigo-900 p-6 rounded-xl text-white shadow-lg border border-indigo-500/30 relative overflow-hidden">
             <div className="absolute -right-4 -top-4 opacity-10 text-8xl pointer-events-none select-none">
               🔥
             </div>
 
-            <div className="flex justify-between items-start mb-3">
+            <div className="flex justify-between items-start gap-2 mb-3">
               <div>
                 <span className="text-xs font-semibold uppercase tracking-wider text-indigo-200">
-                  🔥 Streak Harian Menulis
+                  🔥 Daily Writing Streak
                 </span>
                 <div className="flex items-baseline gap-2 mt-1">
                   <span className="text-3xl font-extrabold text-amber-300">
-                    {stats?.current_streak || 0}
+                    {currentStreak}
                   </span>
                   <span className="text-sm font-medium text-slate-200">
-                    Hari Beruntun
+                    {currentStreak === 1 ? 'Day' : 'Days'} in a row
                   </span>
                 </div>
               </div>
 
-              <div className="bg-amber-400/20 text-amber-300 text-xs px-2.5 py-1 rounded-full border border-amber-400/40 font-semibold flex items-center gap-1">
-                <span>🏆 Rekor:</span>
-                <span className="font-bold">{stats?.longest_streak || 0} Hari</span>
+              <div className="bg-amber-400/20 text-amber-300 text-xs px-2.5 py-1 rounded-full border border-amber-400/40 font-semibold flex items-center gap-1 shrink-0">
+                <span>🏆 Best:</span>
+                <span className="font-bold">
+                  {longestStreak} {longestStreak === 1 ? 'day' : 'days'}
+                </span>
               </div>
             </div>
 
@@ -292,46 +930,243 @@ export default function JournalDashboardPage() {
               {stats?.wrote_today ? (
                 <div className="flex items-center gap-2 text-xs text-emerald-300 font-medium bg-emerald-500/20 px-3 py-2 rounded-lg border border-emerald-500/30">
                   <span className="text-base">✅</span>
-                  <span>Hebat! Kamu sudah mencatat perkembanganmu hari ini.</span>
+                  <span>Great job! You have already journaled today.</span>
                 </div>
               ) : (
                 <div className="flex items-center gap-2 text-xs text-amber-200 font-medium bg-amber-500/20 px-3 py-2 rounded-lg border border-amber-500/30">
                   <span className="text-base">⚡</span>
-                  <span>Tulis jurnal harimu sekarang untuk menjaga streak-mu!</span>
+                  <span>Write a quick entry today to keep your streak going!</span>
                 </div>
               )}
             </div>
 
-            {/* Sub summary: Mood count & Total entries */}
-            <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-xs opacity-90">
-              <div className="flex items-center gap-2 bg-white/10 px-2.5 py-1 rounded-lg">
-                <span>😊 {happyCount}</span>
-                <span>😐 {neutralCount}</span>
-                <span>😢 {sadCount}</span>
+            {/* Mood Counts & Word / Entry Totals */}
+            <div className="mt-4 pt-3 border-t border-white/10 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  className="flex items-center gap-2.5 bg-white/10 px-2.5 py-1 rounded-lg"
+                  title="Mood breakdown across all entries"
+                >
+                  <span>😊 {happyCount}</span>
+                  <span>😐 {neutralCount}</span>
+                  <span>😢 {sadCount}</span>
+                </div>
+                <span className="font-mono text-indigo-200">
+                  {totalEntriesCount}{' '}
+                  {totalEntriesCount === 1 ? 'entry' : 'entries'}
+                </span>
               </div>
-              <span className="font-mono text-indigo-200 text-xs">
-                Total: {stats?.total_entries || entries.length} Jurnal
-              </span>
+              <div className="flex items-center justify-between text-indigo-200/90">
+                <span>Total words written</span>
+                <span className="font-mono font-semibold text-white">
+                  {totalWordsCount.toLocaleString('en-US')}{' '}
+                  {totalWordsCount === 1 ? 'word' : 'words'}
+                </span>
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Kolom Kanan: Feed Riwayat Jurnal */}
-        <div className="md:col-span-2 space-y-4">
-          <div className="flex justify-between items-center">
-            <h2 className="text-lg font-semibold text-slate-800">
-              Riwayat Catatan
-            </h2>
-            {selectedDate && (
-              <span className="text-xs bg-indigo-100 text-indigo-800 font-medium px-2.5 py-1 rounded-full">
-                Terfilter dari Kalender
+        {/* Right Column: Search/Filter/Export Toolbar & Journal Feed */}
+        <div className="lg:col-span-2 space-y-4">
+          {/* Feed Heading & Entry Count */}
+          <div className="no-print flex flex-wrap justify-between items-center gap-2">
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-lg font-semibold text-slate-800">
+                Journal Entries
+              </h2>
+              {isFiltering && (
+                <span className="text-xs text-indigo-600 font-medium">
+                  Updating...
+                </span>
+              )}
+            </div>
+            {!isInitialLoading && totalCount > 0 && (
+              <span className="text-xs text-slate-500 font-medium">
+                Showing {entries.length} of {totalCount}{' '}
+                {totalCount === 1 ? 'entry' : 'entries'}
               </span>
             )}
           </div>
 
-          {/* Alert Filter Status Kalender dengan Tombol Navigasi Harian (< & >) */}
+          {/* Search, Filter & Export Toolbar */}
+          <div className="no-print bg-white p-4 rounded-xl shadow-sm border border-slate-200 space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              {/* Debounced Search Input */}
+              <div className="relative flex-1">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm"
+                >
+                  🔍
+                </span>
+                <input
+                  type="search"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="Search entries by title or content..."
+                  aria-label="Search journal entries"
+                  className="w-full pl-9 pr-8 py-2 border border-slate-300 rounded-lg text-sm text-slate-800 placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchInput('');
+                      setDebouncedQuery('');
+                    }}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-sm font-bold px-1"
+                  >
+                    &times;
+                  </button>
+                )}
+              </div>
+
+              {/* Export Dropdown Menu */}
+              <div className="relative" ref={exportMenuRef}>
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => setExportMenuOpen((prev) => !prev)}
+                  aria-haspopup="menu"
+                  aria-expanded={exportMenuOpen}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium transition disabled:opacity-50"
+                >
+                  <span>{isExporting ? 'Exporting...' : 'Export'}</span>
+                  <span className="text-xs text-slate-400">▾</span>
+                </button>
+
+                {exportMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-48 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-30"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExport('markdown')}
+                      className="w-full text-left px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition flex items-center justify-between"
+                    >
+                      <span>Export Markdown</span>
+                      <span className="text-[10px] font-mono text-slate-400">.md</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExport('json')}
+                      className="w-full text-left px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition flex items-center justify-between"
+                    >
+                      <span>Export JSON</span>
+                      <span className="text-[10px] font-mono text-slate-400">.json</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handlePrint}
+                      className="w-full text-left px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition flex items-center justify-between"
+                    >
+                      <span>Print / Save PDF</span>
+                      <span className="text-[10px] font-mono text-slate-400">PDF</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Mood Filter Pills + Active Filters Clear */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMoodFilter(null)}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
+                    moodFilter === null
+                      ? 'bg-slate-800 text-white border-slate-800'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  All
+                </button>
+                {MOOD_OPTIONS.map((opt) => {
+                  const isActive = moodFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setMoodFilter((prev) => (prev === opt.id ? null : opt.id))
+                      }
+                      className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold border transition ${
+                        isActive ? opt.activeColor : opt.color
+                      }`}
+                    >
+                      <span>{opt.emoji}</span>
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline transition"
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
+
+            {/* Tag Filter Chips */}
+            {(tags.length > 0 || tagFilter) && (
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-400 mr-1">
+                  Tags:
+                </span>
+                {tags.map((t) => {
+                  const isActive = tagFilter === t.name;
+                  return (
+                    <button
+                      key={t.name}
+                      type="button"
+                      onClick={() => handleTagClick(t.name)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border transition ${
+                        isActive
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200'
+                      }`}
+                    >
+                      <span>#{t.name}</span>
+                      <span
+                        className={`text-[10px] ${
+                          isActive ? 'text-indigo-100' : 'text-slate-400'
+                        }`}
+                      >
+                        {t.count}
+                      </span>
+                    </button>
+                  );
+                })}
+                {tagFilter && !tags.some((t) => t.name === tagFilter) && (
+                  <button
+                    type="button"
+                    onClick={() => setTagFilter(null)}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border bg-indigo-600 text-white border-indigo-600"
+                  >
+                    <span>#{tagFilter}</span>
+                    <span>&times;</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Selected Date Filter Banner with Prev / Next Day Navigation */}
           {selectedDate && (
-            <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3.5 flex flex-wrap gap-3 justify-between items-center text-xs text-indigo-900 shadow-sm">
+            <div className="no-print bg-indigo-50 border border-indigo-200 rounded-xl p-3.5 flex flex-wrap gap-3 justify-between items-center text-xs text-indigo-900 shadow-sm">
               <div className="flex items-center gap-3">
                 <span className="text-base">📅</span>
                 <div className="flex items-center gap-2">
@@ -339,20 +1174,18 @@ export default function JournalDashboardPage() {
                     type="button"
                     onClick={handlePrevDay}
                     className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-300 transition shadow-xs"
-                    title="Hari Sebelumnya"
+                    title="Previous day"
                   >
                     <span>&lt;</span>
-                    <span className="hidden sm:inline text-[11px] font-semibold">Sebelumnya</span>
+                    <span className="hidden sm:inline text-[11px] font-semibold">
+                      Previous
+                    </span>
                   </button>
 
                   <span className="text-center font-medium px-1">
-                    Jurnal tanggal{' '}
+                    Entries for{' '}
                     <strong className="font-bold text-indigo-950">
-                      {new Date(selectedDate + 'T00:00:00').toLocaleDateString('id-ID', {
-                        day: 'numeric',
-                        month: 'long',
-                        year: 'numeric',
-                      })}
+                      {formatCalendarDateLabel(selectedDate)}
                     </strong>
                   </span>
 
@@ -360,96 +1193,94 @@ export default function JournalDashboardPage() {
                     type="button"
                     onClick={handleNextDay}
                     className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-300 transition shadow-xs"
-                    title="Hari Berikutnya"
+                    title="Next day"
                   >
-                    <span className="hidden sm:inline text-[11px] font-semibold">Berikutnya</span>
+                    <span className="hidden sm:inline text-[11px] font-semibold">
+                      Next
+                    </span>
                     <span>&gt;</span>
                   </button>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedDate(null)}
                 className="bg-white hover:bg-indigo-100 text-indigo-700 font-semibold px-3 py-1 rounded-lg border border-indigo-300 transition shadow-xs ml-auto"
               >
-                Tampilkan Semua Jurnal
+                Show All Entries
               </button>
             </div>
           )}
 
           {error && (
-            <div className="bg-red-50 text-red-600 text-sm p-4 rounded-lg border border-red-100">
+            <div className="no-print bg-red-50 text-red-600 text-sm p-4 rounded-lg border border-red-100">
               {error}
             </div>
           )}
 
-          {isLoading ? (
+          {/* Entries Feed */}
+          {isInitialLoading ? (
             <div className="text-center py-12 text-slate-500 text-sm">
-              Memuat catatan jurnal...
+              Loading your journal entries...
             </div>
-          ) : filteredEntries.length === 0 ? (
+          ) : entries.length === 0 ? (
             <div className="bg-white p-8 rounded-xl text-center border border-slate-200 text-slate-500 text-sm space-y-3">
               <p>
-                {selectedDate
-                  ? `Tidak ada jurnal yang tercatat pada tanggal ${new Date(
-                      selectedDate + 'T00:00:00'
-                    ).toLocaleDateString('id-ID', {
-                      day: 'numeric',
-                      month: 'long',
-                      year: 'numeric',
-                    })}.`
-                  : 'Belum ada jurnal tersimpan. Mulai tulis cerita harimu!'}
+                {selectedDate && !searchInput.trim() && !moodFilter && !tagFilter
+                  ? `No journal entries found for ${formatCalendarDateLabel(selectedDate)}.`
+                  : hasActiveFilters
+                  ? 'No journal entries match your current search or filters.'
+                  : 'No journal entries yet. Start writing your first reflection!'}
               </p>
-              {selectedDate && (
+              {hasActiveFilters && (
                 <button
                   type="button"
-                  onClick={() => setSelectedDate(null)}
-                  className="inline-block bg-indigo-600 text-white font-medium px-4 py-1.5 rounded-lg text-xs hover:bg-indigo-700 transition"
+                  onClick={handleClearFilters}
+                  className="no-print inline-block bg-indigo-600 text-white font-medium px-4 py-1.5 rounded-lg text-xs hover:bg-indigo-700 transition"
                 >
-                  Lihat Semua Jurnal
+                  Clear all filters
                 </button>
               )}
             </div>
           ) : (
-            <div className="space-y-4">
-              {filteredEntries.map((entry) => {
-                const badge = getEmojiBadge(entry.emoji);
-                return (
-                  <div
+            <>
+              <div
+                className={`space-y-4 transition-opacity ${
+                  isFiltering ? 'opacity-60' : 'opacity-100'
+                }`}
+              >
+                {entries.map((entry) => (
+                  <EntryCard
                     key={entry.id}
-                    className="bg-white p-6 rounded-xl shadow-sm border border-slate-200 transition hover:shadow-md"
+                    entry={entry}
+                    activeTag={tagFilter}
+                    onTagClick={handleTagClick}
+                    onUpdate={handleUpdateEntry}
+                    onDelete={handleDeleteEntry}
+                  />
+                ))}
+              </div>
+
+              {/* Pagination Footer */}
+              <div className="no-print pt-2 flex flex-col items-center gap-3">
+                <p className="text-xs text-slate-500">
+                  Showing {entries.length} of {totalCount}{' '}
+                  {totalCount === 1 ? 'entry' : 'entries'}
+                </p>
+                {hasMoreEntries && (
+                  <button
+                    type="button"
+                    disabled={isLoadingMore}
+                    onClick={() => void handleLoadMore()}
+                    className="px-5 py-2 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold shadow-xs transition disabled:opacity-50"
                   >
-                    <div className="flex justify-between items-center mb-3">
-                      <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-semibold ${badge.badgeClass}`}>
-                        <span>{badge.emoji}</span>
-                        <span>{badge.label}</span>
-                      </span>
-                      <span className="text-xs text-slate-400">
-                        {new Date(entry.created_at).toLocaleDateString('id-ID', {
-                          day: 'numeric',
-                          month: 'long',
-                          year: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </div>
-
-                    <p className="text-slate-800 whitespace-pre-line leading-relaxed text-sm mb-4">
-                      {entry.content}
-                    </p>
-
-                    <div className="flex justify-end items-center text-xs text-slate-400 border-t border-slate-100 pt-3">
-                      <span className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-mono">
-                        {entry.word_count} kata
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                    {isLoadingMore ? 'Loading more...' : 'Load More'}
+                  </button>
+                )}
+              </div>
+            </>
           )}
         </div>
-
       </main>
     </div>
   );

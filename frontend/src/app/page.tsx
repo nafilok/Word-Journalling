@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation';
 
 export default function RootPage() {
-  // Pengalihan otomatis di sisi server menuju halaman login
+  // Server-side redirect to the login page
   redirect('/login');
 }
