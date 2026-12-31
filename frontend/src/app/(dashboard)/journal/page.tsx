@@ -18,6 +18,7 @@ import {
   formatCalendarDateLabel,
   formatLocalDateParts,
 } from '@/lib/journal';
+import type { UserProfile } from '@/types/auth';
 import type {
   CalendarDaySummary,
   EmojiType,
@@ -33,6 +34,8 @@ import JournalCalendar from '@/components/journal/JournalCalendar';
 import EntryCard from '@/components/journal/EntryCard';
 import WritingPrompts from '@/components/journal/WritingPrompts';
 import TagInput from '@/components/journal/TagInput';
+import ThemeToggle from '@/components/theme/ThemeToggle';
+import AccountSettingsModal from '@/components/account/AccountSettingsModal';
 
 const PAGE_LIMIT = 10;
 const SEARCH_DEBOUNCE_MS = 300;
@@ -59,6 +62,10 @@ function buildTimezoneSearchParams(): URLSearchParams {
 
 export default function JournalDashboardPage() {
   const router = useRouter();
+
+  // User profile & Account Settings modal
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
 
   // Entries & Pagination
   const [entries, setEntries] = useState<JournalEntry[]>([]);
@@ -282,7 +289,7 @@ export default function JournalDashboardPage() {
     [calendarMonth, handleUnauthorized]
   );
 
-  // 1. Auth guard & initial stats + tags fetch
+  // 1. Auth guard & initial profile + stats + tags fetch
   useEffect(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     if (!token) {
@@ -294,7 +301,10 @@ export default function JournalDashboardPage() {
 
     const loadInitialMeta = async () => {
       const statsParams = buildTimezoneSearchParams();
-      const [statsResult, tagsResult] = await Promise.allSettled([
+      const [meResult, statsResult, tagsResult] = await Promise.allSettled([
+        apiFetch<UserProfile>('/api/auth/me', {
+          signal: controller.signal,
+        }),
         apiFetch<JournalStats>(`/api/entries/stats?${statsParams.toString()}`, {
           signal: controller.signal,
         }),
@@ -305,7 +315,7 @@ export default function JournalDashboardPage() {
 
       if (controller.signal.aborted) return;
 
-      for (const result of [statsResult, tagsResult]) {
+      for (const result of [meResult, statsResult, tagsResult]) {
         if (
           result.status === 'rejected' &&
           !isAbortError(result.reason) &&
@@ -317,6 +327,9 @@ export default function JournalDashboardPage() {
         }
       }
 
+      if (meResult.status === 'fulfilled') {
+        setUser(meResult.value);
+      }
       if (statsResult.status === 'fulfilled') {
         setStats(statsResult.value);
       }
@@ -697,12 +710,13 @@ export default function JournalDashboardPage() {
   const longestStreak = stats?.longest_streak ?? 0;
   const totalEntriesCount = stats?.total_entries ?? totalCount;
   const totalWordsCount = stats?.total_words ?? 0;
+  const userInitial = user ? (user.username.trim()[0] ?? '?').toUpperCase() : '';
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 transition-colors">
       {/* Header Navigation */}
-      <header className="no-print bg-white border-b border-slate-200 sticky top-0 z-20">
-        <div className="max-w-6xl mx-auto px-4 py-4 flex justify-between items-center">
+      <header className="no-print bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-20 transition-colors">
+        <div className="max-w-6xl mx-auto px-4 py-3.5 flex flex-wrap justify-between items-center gap-3">
           <div className="flex items-center gap-3">
             <Image
               src="/icon.svg"
@@ -712,15 +726,39 @@ export default function JournalDashboardPage() {
               unoptimized
               className="w-8 h-8 rounded-lg shadow-sm"
             />
-            <h1 className="text-xl font-bold text-slate-800">Word Journaling</h1>
+            <h1 className="text-xl font-bold text-slate-800 dark:text-slate-100">
+              Word Journaling
+            </h1>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="text-sm font-medium text-slate-600 hover:text-red-600 transition"
-          >
-            Sign Out
-          </button>
+
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <ThemeToggle />
+
+            {user && (
+              <button
+                type="button"
+                onClick={() => setIsAccountModalOpen(true)}
+                title="Account settings"
+                aria-label={`Account settings for @${user.username}`}
+                className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:border-indigo-200 dark:hover:border-indigo-700 transition"
+              >
+                <span className="w-6 h-6 rounded-full bg-indigo-600 dark:bg-indigo-500 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                  {userInitial}
+                </span>
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 max-w-[120px] truncate">
+                  @{user.username}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-rose-400 transition px-1.5 py-1"
+            >
+              Sign Out
+            </button>
+          </div>
         </div>
       </header>
 
@@ -742,9 +780,9 @@ export default function JournalDashboardPage() {
         {/* Left Column: Composer, Calendar, Streak & Insights */}
         <div className="no-print lg:col-span-1 space-y-6">
           {/* Entry Composer Card */}
-          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200 space-y-4">
+          <div className="bg-white dark:bg-slate-900 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-lg font-semibold text-slate-800">
+              <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">
                 Write Today&apos;s Entry
               </h2>
               <div className="flex items-center gap-2">
@@ -752,7 +790,7 @@ export default function JournalDashboardPage() {
                   <span
                     role="status"
                     aria-live="polite"
-                    className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full"
+                    className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 px-2 py-0.5 rounded-full"
                   >
                     Draft saved
                   </span>
@@ -762,7 +800,7 @@ export default function JournalDashboardPage() {
                     type="button"
                     disabled={isSubmitting}
                     onClick={handleClearDraft}
-                    className="text-[11px] font-medium text-slate-500 hover:text-rose-600 transition disabled:opacity-50"
+                    className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition disabled:opacity-50"
                   >
                     Clear draft
                   </button>
@@ -777,9 +815,9 @@ export default function JournalDashboardPage() {
               <div>
                 <label
                   htmlFor="composer-title"
-                  className="block text-xs font-semibold text-slate-600 mb-1"
+                  className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
                 >
-                  Title <span className="font-normal text-slate-400">(optional)</span>
+                  Title <span className="font-normal text-slate-400 dark:text-slate-500">(optional)</span>
                 </label>
                 <input
                   id="composer-title"
@@ -792,13 +830,13 @@ export default function JournalDashboardPage() {
                     setTitle(e.target.value);
                   }}
                   placeholder="Give your entry a title..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-800 placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition disabled:bg-slate-50"
+                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800/70 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition disabled:bg-slate-50 dark:disabled:bg-slate-800/40"
                 />
               </div>
 
               {/* Mood Selector */}
               <div>
-                <span className="block text-xs font-semibold text-slate-600 mb-2">
+                <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">
                   How are you feeling?
                 </span>
                 <div className="grid grid-cols-3 gap-2">
@@ -829,9 +867,9 @@ export default function JournalDashboardPage() {
               <div>
                 <label
                   htmlFor="composer-tags"
-                  className="block text-xs font-semibold text-slate-600 mb-1"
+                  className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
                 >
-                  Tags <span className="font-normal text-slate-400">(optional)</span>
+                  Tags <span className="font-normal text-slate-400 dark:text-slate-500">(optional)</span>
                 </label>
                 <TagInput
                   id="composer-tags"
@@ -852,11 +890,11 @@ export default function JournalDashboardPage() {
                 <div className="flex items-center justify-between mb-1">
                   <label
                     htmlFor="composer-content"
-                    className="block text-xs font-semibold text-slate-600"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300"
                   >
                     Reflection
                   </label>
-                  <span className="text-[11px] font-mono text-slate-500">
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                     {composerWordCount} {composerWordCount === 1 ? 'word' : 'words'}
                   </span>
                 </div>
@@ -873,21 +911,21 @@ export default function JournalDashboardPage() {
                     setContent(e.target.value);
                   }}
                   placeholder="How are you feeling today? Write freely—Markdown like **bold**, *italic*, headings, and lists is supported."
-                  className="w-full p-3 border border-slate-300 rounded-lg text-slate-800 placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-sm resize-y disabled:bg-slate-50"
+                  className="w-full p-3 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800/70 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-sm resize-y disabled:bg-slate-50 dark:disabled:bg-slate-800/40"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={isSubmitting || !content.trim()}
-                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2.5 rounded-lg transition text-sm disabled:opacity-50"
+                className="w-full bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-400 text-white font-medium py-2.5 rounded-lg transition text-sm disabled:opacity-50"
               >
                 {isSubmitting ? 'Saving...' : 'Save Entry'}
               </button>
             </form>
           </div>
 
-          {/* Interactive Monthly Calendar */}
+          {/* Interactive Monthly Mood Heatmap Calendar */}
           <JournalCalendar
             calendarDays={calendarDays}
             selectedDate={selectedDate}
@@ -897,7 +935,7 @@ export default function JournalDashboardPage() {
           />
 
           {/* Daily Writing Streak & Insights Card */}
-          <div className="bg-gradient-to-br from-indigo-700 via-purple-700 to-indigo-900 p-6 rounded-xl text-white shadow-lg border border-indigo-500/30 relative overflow-hidden">
+          <div className="bg-gradient-to-br from-indigo-700 via-purple-700 to-indigo-900 dark:from-indigo-900 dark:via-purple-900 dark:to-slate-900 p-6 rounded-xl text-white shadow-lg border border-indigo-500/30 dark:border-indigo-500/40 relative overflow-hidden">
             <div className="absolute -right-4 -top-4 opacity-10 text-8xl pointer-events-none select-none">
               🔥
             </div>
@@ -972,17 +1010,17 @@ export default function JournalDashboardPage() {
           {/* Feed Heading & Entry Count */}
           <div className="no-print flex flex-wrap justify-between items-center gap-2">
             <div className="flex items-center gap-2.5">
-              <h2 className="text-lg font-semibold text-slate-800">
+              <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">
                 Journal Entries
               </h2>
               {isFiltering && (
-                <span className="text-xs text-indigo-600 font-medium">
+                <span className="text-xs text-indigo-600 dark:text-indigo-400 font-medium">
                   Updating...
                 </span>
               )}
             </div>
             {!isInitialLoading && totalCount > 0 && (
-              <span className="text-xs text-slate-500 font-medium">
+              <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
                 Showing {entries.length} of {totalCount}{' '}
                 {totalCount === 1 ? 'entry' : 'entries'}
               </span>
@@ -990,7 +1028,7 @@ export default function JournalDashboardPage() {
           </div>
 
           {/* Search, Filter & Export Toolbar */}
-          <div className="no-print bg-white p-4 rounded-xl shadow-sm border border-slate-200 space-y-3">
+          <div className="no-print bg-white dark:bg-slate-900 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex flex-col sm:flex-row gap-2.5">
               {/* Debounced Search Input */}
               <div className="relative flex-1">
@@ -1006,7 +1044,7 @@ export default function JournalDashboardPage() {
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="Search entries by title or content..."
                   aria-label="Search journal entries"
-                  className="w-full pl-9 pr-8 py-2 border border-slate-300 rounded-lg text-sm text-slate-800 placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
+                  className="w-full pl-9 pr-8 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800/70 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
                 />
                 {searchInput && (
                   <button
@@ -1016,7 +1054,7 @@ export default function JournalDashboardPage() {
                       setDebouncedQuery('');
                     }}
                     aria-label="Clear search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-sm font-bold px-1"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-sm font-bold px-1"
                   >
                     &times;
                   </button>
@@ -1031,7 +1069,7 @@ export default function JournalDashboardPage() {
                   onClick={() => setExportMenuOpen((prev) => !prev)}
                   aria-haspopup="menu"
                   aria-expanded={exportMenuOpen}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium transition disabled:opacity-50"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 text-sm font-medium transition disabled:opacity-50"
                 >
                   <span>{isExporting ? 'Exporting...' : 'Export'}</span>
                   <span className="text-xs text-slate-400">▾</span>
@@ -1040,35 +1078,41 @@ export default function JournalDashboardPage() {
                 {exportMenuOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-1.5 w-48 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-30"
+                    className="absolute right-0 mt-1.5 w-48 bg-white dark:bg-slate-900 rounded-xl shadow-lg border border-slate-200 dark:border-slate-700 py-1.5 z-30"
                   >
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => void handleExport('markdown')}
-                      className="w-full text-left px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition flex items-center justify-between"
+                      className="w-full text-left px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-700 dark:hover:text-indigo-300 transition flex items-center justify-between"
                     >
                       <span>Export Markdown</span>
-                      <span className="text-[10px] font-mono text-slate-400">.md</span>
+                      <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                        .md
+                      </span>
                     </button>
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => void handleExport('json')}
-                      className="w-full text-left px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition flex items-center justify-between"
+                      className="w-full text-left px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-700 dark:hover:text-indigo-300 transition flex items-center justify-between"
                     >
                       <span>Export JSON</span>
-                      <span className="text-[10px] font-mono text-slate-400">.json</span>
+                      <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                        .json
+                      </span>
                     </button>
-                    <div className="my-1 border-t border-slate-100" />
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                     <button
                       type="button"
                       role="menuitem"
                       onClick={handlePrint}
-                      className="w-full text-left px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition flex items-center justify-between"
+                      className="w-full text-left px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-700 dark:hover:text-indigo-300 transition flex items-center justify-between"
                     >
                       <span>Print / Save PDF</span>
-                      <span className="text-[10px] font-mono text-slate-400">PDF</span>
+                      <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                        PDF
+                      </span>
                     </button>
                   </div>
                 )}
@@ -1083,8 +1127,8 @@ export default function JournalDashboardPage() {
                   onClick={() => setMoodFilter(null)}
                   className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
                     moodFilter === null
-                      ? 'bg-slate-800 text-white border-slate-800'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      ? 'bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-800 dark:border-slate-100'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
                   }`}
                 >
                   All
@@ -1113,7 +1157,7 @@ export default function JournalDashboardPage() {
                 <button
                   type="button"
                   onClick={handleClearFilters}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline transition"
+                  className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 hover:underline transition"
                 >
                   Clear filters
                 </button>
@@ -1122,8 +1166,8 @@ export default function JournalDashboardPage() {
 
             {/* Tag Filter Chips */}
             {(tags.length > 0 || tagFilter) && (
-              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-slate-400 mr-1">
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 mr-1">
                   Tags:
                 </span>
                 {tags.map((t) => {
@@ -1135,14 +1179,16 @@ export default function JournalDashboardPage() {
                       onClick={() => handleTagClick(t.name)}
                       className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border transition ${
                         isActive
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200'
+                          ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600 dark:border-indigo-500'
+                          : 'bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-700 dark:hover:text-indigo-300 hover:border-indigo-200 dark:hover:border-indigo-800'
                       }`}
                     >
                       <span>#{t.name}</span>
                       <span
                         className={`text-[10px] ${
-                          isActive ? 'text-indigo-100' : 'text-slate-400'
+                          isActive
+                            ? 'text-indigo-100'
+                            : 'text-slate-400 dark:text-slate-500'
                         }`}
                       >
                         {t.count}
@@ -1154,7 +1200,7 @@ export default function JournalDashboardPage() {
                   <button
                     type="button"
                     onClick={() => setTagFilter(null)}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border bg-indigo-600 text-white border-indigo-600"
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600 dark:border-indigo-500"
                   >
                     <span>#{tagFilter}</span>
                     <span>&times;</span>
@@ -1166,14 +1212,14 @@ export default function JournalDashboardPage() {
 
           {/* Selected Date Filter Banner with Prev / Next Day Navigation */}
           {selectedDate && (
-            <div className="no-print bg-indigo-50 border border-indigo-200 rounded-xl p-3.5 flex flex-wrap gap-3 justify-between items-center text-xs text-indigo-900 shadow-sm">
+            <div className="no-print bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/70 rounded-xl p-3.5 flex flex-wrap gap-3 justify-between items-center text-xs text-indigo-900 dark:text-indigo-200 shadow-sm">
               <div className="flex items-center gap-3">
                 <span className="text-base">📅</span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={handlePrevDay}
-                    className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-300 transition shadow-xs"
+                    className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-300 font-bold border border-indigo-300 dark:border-indigo-700 transition shadow-xs"
                     title="Previous day"
                   >
                     <span>&lt;</span>
@@ -1184,7 +1230,7 @@ export default function JournalDashboardPage() {
 
                   <span className="text-center font-medium px-1">
                     Entries for{' '}
-                    <strong className="font-bold text-indigo-950">
+                    <strong className="font-bold text-indigo-950 dark:text-white">
                       {formatCalendarDateLabel(selectedDate)}
                     </strong>
                   </span>
@@ -1192,7 +1238,7 @@ export default function JournalDashboardPage() {
                   <button
                     type="button"
                     onClick={handleNextDay}
-                    className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-300 transition shadow-xs"
+                    className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-300 font-bold border border-indigo-300 dark:border-indigo-700 transition shadow-xs"
                     title="Next day"
                   >
                     <span className="hidden sm:inline text-[11px] font-semibold">
@@ -1205,7 +1251,7 @@ export default function JournalDashboardPage() {
               <button
                 type="button"
                 onClick={() => setSelectedDate(null)}
-                className="bg-white hover:bg-indigo-100 text-indigo-700 font-semibold px-3 py-1 rounded-lg border border-indigo-300 transition shadow-xs ml-auto"
+                className="bg-white dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-300 font-semibold px-3 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 transition shadow-xs ml-auto"
               >
                 Show All Entries
               </button>
@@ -1213,18 +1259,18 @@ export default function JournalDashboardPage() {
           )}
 
           {error && (
-            <div className="no-print bg-red-50 text-red-600 text-sm p-4 rounded-lg border border-red-100">
+            <div className="no-print bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-300 text-sm p-4 rounded-lg border border-red-100 dark:border-red-900/60">
               {error}
             </div>
           )}
 
           {/* Entries Feed */}
           {isInitialLoading ? (
-            <div className="text-center py-12 text-slate-500 text-sm">
+            <div className="text-center py-12 text-slate-500 dark:text-slate-400 text-sm">
               Loading your journal entries...
             </div>
           ) : entries.length === 0 ? (
-            <div className="bg-white p-8 rounded-xl text-center border border-slate-200 text-slate-500 text-sm space-y-3">
+            <div className="bg-white dark:bg-slate-900 p-8 rounded-xl text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 text-sm space-y-3">
               <p>
                 {selectedDate && !searchInput.trim() && !moodFilter && !tagFilter
                   ? `No journal entries found for ${formatCalendarDateLabel(selectedDate)}.`
@@ -1236,7 +1282,7 @@ export default function JournalDashboardPage() {
                 <button
                   type="button"
                   onClick={handleClearFilters}
-                  className="no-print inline-block bg-indigo-600 text-white font-medium px-4 py-1.5 rounded-lg text-xs hover:bg-indigo-700 transition"
+                  className="no-print inline-block bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-400 text-white font-medium px-4 py-1.5 rounded-lg text-xs transition"
                 >
                   Clear all filters
                 </button>
@@ -1263,7 +1309,7 @@ export default function JournalDashboardPage() {
 
               {/* Pagination Footer */}
               <div className="no-print pt-2 flex flex-col items-center gap-3">
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Showing {entries.length} of {totalCount}{' '}
                   {totalCount === 1 ? 'entry' : 'entries'}
                 </p>
@@ -1272,7 +1318,7 @@ export default function JournalDashboardPage() {
                     type="button"
                     disabled={isLoadingMore}
                     onClick={() => void handleLoadMore()}
-                    className="px-5 py-2 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold shadow-xs transition disabled:opacity-50"
+                    className="px-5 py-2 rounded-lg bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold shadow-xs transition disabled:opacity-50"
                   >
                     {isLoadingMore ? 'Loading more...' : 'Load More'}
                   </button>
@@ -1282,6 +1328,16 @@ export default function JournalDashboardPage() {
           )}
         </div>
       </main>
+
+      {/* Account Settings Modal */}
+      {user && isAccountModalOpen && (
+        <AccountSettingsModal
+          user={user}
+          onClose={() => setIsAccountModalOpen(false)}
+          onUserUpdated={(updated) => setUser(updated)}
+          onUnauthorized={handleUnauthorized}
+        />
+      )}
     </div>
   );
 }

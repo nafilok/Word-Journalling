@@ -107,16 +107,18 @@ export default function EntryCard({
 
   if (isEditing) {
     return (
-      <article className="journal-entry-card bg-white p-6 rounded-xl shadow-sm border-2 border-indigo-200">
+      <article className="journal-entry-card bg-white dark:bg-slate-900 p-6 rounded-xl shadow-sm border-2 border-indigo-200 dark:border-indigo-700/70">
         <div className="flex items-center justify-between mb-4">
-          <h3 className="text-sm font-semibold text-indigo-700">Edit Journal Entry</h3>
-          <span className="text-xs text-slate-400">
+          <h3 className="text-sm font-semibold text-indigo-700 dark:text-indigo-300">
+            Edit Journal Entry
+          </h3>
+          <span className="text-xs text-slate-400 dark:text-slate-500">
             {formatEntryTimestamp(entry.created_at)}
           </span>
         </div>
 
         {cardError && (
-          <div className="bg-red-50 text-red-600 text-xs p-3 rounded-lg mb-4 border border-red-100">
+          <div className="bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-300 text-xs p-3 rounded-lg mb-4 border border-red-100 dark:border-red-900/60">
             {cardError}
           </div>
         )}
@@ -125,7 +127,7 @@ export default function EntryCard({
           <div>
             <label
               htmlFor={`edit-title-${entry.id}`}
-              className="block text-xs font-semibold text-slate-600 mb-1"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
             >
               Title (optional)
             </label>
@@ -137,12 +139,12 @@ export default function EntryCard({
               value={editTitle}
               onChange={(e) => setEditTitle(e.target.value)}
               placeholder="Give your entry a title..."
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition disabled:bg-slate-50"
+              className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800/70 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition disabled:bg-slate-50 dark:disabled:bg-slate-800/40"
             />
           </div>
 
           <div>
-            <span className="block text-xs font-semibold text-slate-600 mb-1.5">
+            <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
               Mood
             </span>
             <div className="grid grid-cols-3 gap-2">
@@ -169,7 +171,7 @@ export default function EntryCard({
           <div>
             <label
               htmlFor={`edit-tags-${entry.id}`}
-              className="block text-xs font-semibold text-slate-600 mb-1"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
             >
               Tags
             </label>
@@ -187,11 +189,11 @@ export default function EntryCard({
             <div className="flex items-center justify-between mb-1">
               <label
                 htmlFor={`edit-content-${entry.id}`}
-                className="block text-xs font-semibold text-slate-600"
+                className="block text-xs font-semibold text-slate-600 dark:text-slate-300"
               >
                 Entry Content
               </label>
-              <span className="text-[11px] font-mono text-slate-500">
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                 {liveEditWordCount} {liveEditWordCount === 1 ? 'word' : 'words'}
               </span>
             </div>
@@ -203,23 +205,23 @@ export default function EntryCard({
               disabled={isSaving}
               value={editContent}
               onChange={(e) => setEditContent(e.target.value)}
-              className="w-full p-3 border border-slate-300 rounded-lg text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition resize-y disabled:bg-slate-50"
+              className="w-full p-3 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800/70 text-sm text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition resize-y disabled:bg-slate-50 dark:disabled:bg-slate-800/40"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
               disabled={isSaving}
               onClick={handleCancelEdit}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200 transition disabled:opacity-50"
+              className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSaving || !editContent.trim()}
-              className="px-4 py-1.5 rounded-lg text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 transition disabled:opacity-50"
+              className="px-4 py-1.5 rounded-lg text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-400 transition disabled:opacity-50"
             >
               {isSaving ? 'Saving...' : 'Save Changes'}
             </button>
@@ -230,7 +232,7 @@ export default function EntryCard({
   }
 
   return (
-    <article className="journal-entry-card bg-white p-6 rounded-xl shadow-sm border border-slate-200 transition hover:shadow-md">
+    <article className="journal-entry-card bg-white dark:bg-slate-900 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 transition hover:shadow-md">
       {/* Card Header */}
       <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
         <span
@@ -240,13 +242,13 @@ export default function EntryCard({
           <span>{mood.label}</span>
         </span>
 
-        <div className="flex items-center gap-2 text-xs text-slate-400">
+        <div className="flex items-center gap-2 text-xs text-slate-400 dark:text-slate-500">
           <time dateTime={entry.created_at}>
             {formatEntryTimestamp(entry.created_at)}
           </time>
           {edited && (
             <span
-              className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-medium"
+              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[10px] font-medium"
               title={`Last edited ${formatEntryTimestamp(entry.updated_at)}`}
             >
               Edited
@@ -257,13 +259,16 @@ export default function EntryCard({
 
       {/* Optional Title */}
       {entry.title && entry.title.trim().length > 0 && (
-        <h3 className="text-base font-bold text-slate-900 mb-2 leading-snug">
+        <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 mb-2 leading-snug">
           {entry.title}
         </h3>
       )}
 
       {/* Markdown Body */}
-      <MarkdownText content={entry.content} className="text-slate-700 text-sm mb-4" />
+      <MarkdownText
+        content={entry.content}
+        className="text-slate-700 dark:text-slate-300 text-sm mb-4"
+      />
 
       {/* Tags */}
       {entryTags.length > 0 && (
@@ -277,8 +282,8 @@ export default function EntryCard({
                 onClick={() => onTagClick(tag)}
                 className={`px-2.5 py-0.5 rounded-full text-xs font-medium border transition ${
                   isActive
-                    ? 'bg-indigo-600 text-white border-indigo-600'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200'
+                    ? 'bg-indigo-600 dark:bg-indigo-500 text-white border-indigo-600 dark:border-indigo-500'
+                    : 'bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-700 dark:hover:text-indigo-300 hover:border-indigo-200 dark:hover:border-indigo-800'
                 }`}
                 title={isActive ? `Clear filter #${tag}` : `Filter by #${tag}`}
               >
@@ -290,17 +295,19 @@ export default function EntryCard({
       )}
 
       {cardError && (
-        <div className="bg-red-50 text-red-600 text-xs p-2.5 rounded-lg mb-3 border border-red-100">
+        <div className="bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-300 text-xs p-2.5 rounded-lg mb-3 border border-red-100 dark:border-red-900/60">
           {cardError}
         </div>
       )}
 
       {/* Footer Actions & Word Count */}
-      <div className="flex flex-wrap justify-between items-center gap-2 text-xs text-slate-400 border-t border-slate-100 pt-3">
+      <div className="flex flex-wrap justify-between items-center gap-2 text-xs text-slate-400 dark:text-slate-500 border-t border-slate-100 dark:border-slate-800 pt-3">
         <div className="no-print flex items-center gap-2">
           {isConfirmingDelete ? (
-            <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-lg">
-              <span className="text-rose-700 font-semibold">Delete?</span>
+            <div className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900/70 px-2.5 py-1 rounded-lg">
+              <span className="text-rose-700 dark:text-rose-300 font-semibold">
+                Delete?
+              </span>
               <button
                 type="button"
                 disabled={isDeleting}
@@ -313,7 +320,7 @@ export default function EntryCard({
                 type="button"
                 disabled={isDeleting}
                 onClick={() => setIsConfirmingDelete(false)}
-                className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 font-medium transition disabled:opacity-50"
+                className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-medium transition disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -323,7 +330,7 @@ export default function EntryCard({
               <button
                 type="button"
                 onClick={handleStartEdit}
-                className="px-2.5 py-1 rounded-md text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 font-medium transition"
+                className="px-2.5 py-1 rounded-md text-slate-600 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 font-medium transition"
               >
                 Edit
               </button>
@@ -333,7 +340,7 @@ export default function EntryCard({
                   setCardError('');
                   setIsConfirmingDelete(true);
                 }}
-                className="px-2.5 py-1 rounded-md text-slate-600 hover:text-rose-700 hover:bg-rose-50 font-medium transition"
+                className="px-2.5 py-1 rounded-md text-slate-600 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 font-medium transition"
               >
                 Delete
               </button>
@@ -341,7 +348,7 @@ export default function EntryCard({
           )}
         </div>
 
-        <span className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-mono ml-auto">
+        <span className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded font-mono ml-auto">
           {entry.word_count} {entry.word_count === 1 ? 'word' : 'words'}
         </span>
       </div>

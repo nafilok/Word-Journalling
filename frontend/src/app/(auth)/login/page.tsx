@@ -6,6 +6,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { apiFetch, isAbortError, warmUpBackend } from '@/lib/api';
 import { TokenResponse } from '@/types/auth';
+import ThemeToggle from '@/components/theme/ThemeToggle';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -100,91 +101,106 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
-      <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 border border-slate-100">
-        <div className="flex justify-center mb-3">
-          <Image
-            src="/icon.svg"
-            alt="Word Journaling Logo"
-            width={48}
-            height={48}
-            unoptimized
-            className="w-12 h-12 rounded-xl shadow-md"
-          />
+    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 px-4 py-6 transition-colors">
+      <div className="w-full max-w-5xl mx-auto flex justify-end">
+        <ThemeToggle />
+      </div>
+
+      <div className="flex-1 flex items-center justify-center py-6">
+        <div className="max-w-md w-full bg-white dark:bg-slate-900 rounded-xl shadow-lg p-8 border border-slate-100 dark:border-slate-800">
+          <div className="flex justify-center mb-3">
+            <Image
+              src="/icon.svg"
+              alt="Word Journaling Logo"
+              width={48}
+              height={48}
+              unoptimized
+              className="w-12 h-12 rounded-xl shadow-md"
+            />
+          </div>
+          <h2 className="text-2xl font-bold text-center text-slate-800 dark:text-slate-100 mb-2">
+            Welcome Back
+          </h2>
+          <p className="text-sm text-center text-slate-500 dark:text-slate-400 mb-6">
+            Sign in to capture your daily reflections.
+          </p>
+
+          {error && (
+            <div className="bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-300 text-sm p-3 rounded-lg mb-4 border border-red-100 dark:border-red-900/60">
+              {error}
+            </div>
+          )}
+
+          {isLoading && statusMessage && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-sm p-3 rounded-lg mb-4 border border-indigo-100 dark:border-indigo-900/60"
+            >
+              {statusMessage}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label
+                htmlFor="login-email"
+                className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Email
+              </label>
+              <input
+                id="login-email"
+                type="email"
+                required
+                autoComplete="email"
+                disabled={isLoading}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full px-4 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800/70 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:bg-slate-50 dark:disabled:bg-slate-800/40"
+                placeholder="you@example.com"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="login-password"
+                className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Password
+              </label>
+              <input
+                id="login-password"
+                type="password"
+                required
+                autoComplete="current-password"
+                disabled={isLoading}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-4 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800/70 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:bg-slate-50 dark:disabled:bg-slate-800/40"
+                placeholder="••••••••"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-400 text-white font-medium py-2.5 rounded-lg transition duration-200 disabled:opacity-50"
+            >
+              {isLoading ? 'Signing in...' : 'Sign In'}
+            </button>
+          </form>
+
+          <p className="text-xs text-center text-slate-500 dark:text-slate-400 mt-6">
+            Don&apos;t have an account?{' '}
+            <Link
+              href="/register"
+              className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+            >
+              Create one
+            </Link>
+          </p>
         </div>
-        <h2 className="text-2xl font-bold text-center text-slate-800 mb-2">
-          Welcome Back
-        </h2>
-        <p className="text-sm text-center text-slate-500 mb-6">
-          Sign in to capture your daily reflections.
-        </p>
-
-        {error && (
-          <div className="bg-red-50 text-red-600 text-sm p-3 rounded-lg mb-4 border border-red-100">
-            {error}
-          </div>
-        )}
-
-        {isLoading && statusMessage && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="bg-indigo-50 text-indigo-700 text-sm p-3 rounded-lg mb-4 border border-indigo-100"
-          >
-            {statusMessage}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="login-email" className="block text-sm font-medium text-slate-700 mb-1">
-              Email
-            </label>
-            <input
-              id="login-email"
-              type="email"
-              required
-              autoComplete="email"
-              disabled={isLoading}
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 disabled:bg-slate-50"
-              placeholder="you@example.com"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="login-password" className="block text-sm font-medium text-slate-700 mb-1">
-              Password
-            </label>
-            <input
-              id="login-password"
-              type="password"
-              required
-              autoComplete="current-password"
-              disabled={isLoading}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 disabled:bg-slate-50"
-              placeholder="••••••••"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2.5 rounded-lg transition duration-200 disabled:opacity-50"
-          >
-            {isLoading ? 'Signing in...' : 'Sign In'}
-          </button>
-        </form>
-
-        <p className="text-xs text-center text-slate-500 mt-6">
-          Don&apos;t have an account?{' '}
-          <Link href="/register" className="text-indigo-600 font-semibold hover:underline">
-            Create one
-          </Link>
-        </p>
       </div>
     </div>
   );

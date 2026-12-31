@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { CalendarDaySummary } from '@/types/journal';
-import { formatLocalDateParts, getMoodOption } from '@/lib/journal';
+import { formatLocalDateParts } from '@/lib/journal';
+import { getCalendarHeatmapMeta } from '@/lib/calendar';
 
 export interface JournalCalendarProps {
   calendarDays: Record<string, CalendarDaySummary>;
@@ -106,29 +107,29 @@ export default function JournalCalendar({
   }
 
   return (
-    <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
+    <div className="bg-white dark:bg-slate-900 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800">
       {/* Header Month & Navigation */}
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+        <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
           <span>📅 Journal Calendar</span>
         </h3>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={handlePrevMonth}
-            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600 text-sm font-semibold transition"
+            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-sm font-semibold transition"
             title="Previous month"
             aria-label="Previous month"
           >
             &lt;
           </button>
-          <span className="text-xs font-semibold text-slate-700 min-w-[112px] text-center">
+          <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 min-w-[112px] text-center">
             {MONTH_NAMES[monthIndex]} {year}
           </span>
           <button
             type="button"
             onClick={handleNextMonth}
-            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600 text-sm font-semibold transition"
+            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-sm font-semibold transition"
             title="Next month"
             aria-label="Next month"
           >
@@ -143,7 +144,9 @@ export default function JournalCalendar({
           <span
             key={d}
             className={`text-[11px] font-bold ${
-              idx === 0 || idx === 6 ? 'text-slate-400' : 'text-slate-500'
+              idx === 0 || idx === 6
+                ? 'text-slate-400 dark:text-slate-500'
+                : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             {d}
@@ -151,7 +154,7 @@ export default function JournalCalendar({
         ))}
       </div>
 
-      {/* Calendar Grid */}
+      {/* Calendar Heatmap Grid */}
       <div
         className={`grid grid-cols-7 gap-1 transition-opacity ${
           isLoading ? 'opacity-60' : 'opacity-100'
@@ -159,33 +162,27 @@ export default function JournalCalendar({
       >
         {calendarCells.map((cell, index) => {
           if (!cell) {
-            return <div key={`empty-${index}`} className="h-8" />;
+            return <div key={`empty-${index}`} className="h-9" />;
           }
 
           const daySummary = calendarDays[cell.dateStr];
-          const hasEntry = Boolean(daySummary && daySummary.count > 0);
+          const meta = getCalendarHeatmapMeta(cell.dateStr, daySummary);
           const isSelected = selectedDate === cell.dateStr;
           const isToday = cell.dateStr === todayStr;
-          const dominantMood = daySummary
-            ? getMoodOption(daySummary.dominant_emoji)
-            : null;
 
-          let btnStyle = 'hover:bg-slate-100 text-slate-700';
+          let btnStyle = meta.cellClass;
 
-          if (isSelected) {
-            btnStyle = 'bg-indigo-600 text-white font-bold shadow-sm scale-105';
-          } else if (hasEntry) {
+          if (isSelected && meta.hasEntry) {
+            btnStyle = `${meta.cellClass} ring-2 ring-indigo-600 ring-offset-1 ring-offset-white dark:ring-indigo-400 dark:ring-offset-slate-900 font-bold scale-105 z-10`;
+          } else if (isSelected) {
             btnStyle =
-              'bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200 hover:bg-indigo-100';
+              'bg-indigo-600 dark:bg-indigo-500 text-white font-bold shadow-sm ring-2 ring-indigo-600 ring-offset-1 ring-offset-white dark:ring-indigo-400 dark:ring-offset-slate-900 scale-105 z-10';
+          } else if (isToday && meta.hasEntry) {
+            btnStyle = `${meta.cellClass} ring-1 ring-slate-500 dark:ring-slate-300`;
           } else if (isToday) {
-            btnStyle = 'bg-slate-100 text-slate-900 font-bold border border-slate-300';
+            btnStyle =
+              'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold border border-slate-300 dark:border-slate-600';
           }
-
-          const tooltip = hasEntry && daySummary && dominantMood
-            ? `${MONTH_NAMES[monthIndex]} ${cell.day}, ${year} — ${daySummary.count} ${
-                daySummary.count === 1 ? 'entry' : 'entries'
-              } (${dominantMood.label})`
-            : `${MONTH_NAMES[monthIndex]} ${cell.day}, ${year}`;
 
           return (
             <button
@@ -198,16 +195,16 @@ export default function JournalCalendar({
                   onSelectDate(cell.dateStr);
                 }
               }}
-              className={`relative h-8 w-full rounded-lg text-xs flex flex-col items-center justify-center transition-all ${btnStyle}`}
-              title={tooltip}
+              className={`relative h-9 w-full rounded-lg text-xs flex flex-col items-center justify-center transition-all ${btnStyle}`}
+              title={meta.tooltip}
+              aria-label={meta.tooltip}
+              aria-pressed={isSelected}
             >
               <span>{cell.day}</span>
-              {hasEntry && (
+              {meta.hasEntry && (
                 <span
                   className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
-                    isSelected
-                      ? 'bg-white'
-                      : dominantMood?.dotClass ?? 'bg-indigo-500'
+                    meta.intensity === 2 ? 'bg-current opacity-85' : meta.dotClass
                   }`}
                 />
               )}
@@ -216,31 +213,49 @@ export default function JournalCalendar({
         })}
       </div>
 
-      {/* Legend & Footer Action */}
-      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-        <div className="flex items-center gap-3">
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-indigo-50 border border-indigo-200" />
-            <span className="text-[11px]">Has entry</span>
+      {/* Mood Heatmap Legend & Footer Actions */}
+      <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1 text-[11px]">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-200 dark:bg-emerald-600 border border-emerald-400 dark:border-emerald-500" />
+              <span>Happy</span>
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px]">
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-200 dark:bg-amber-600 border border-amber-400 dark:border-amber-500" />
+              <span>Neutral</span>
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px]">
+              <span className="w-2.5 h-2.5 rounded-sm bg-rose-200 dark:bg-rose-600 border border-rose-400 dark:border-rose-500" />
+              <span>Sad</span>
+            </span>
+          </div>
+          <span className="text-[10px] text-slate-400 dark:text-slate-500">
+            Darker = 2+ entries
           </span>
-          {selectedDate && (
-            <button
-              type="button"
-              onClick={() => onSelectDate(null)}
-              className="text-[11px] text-indigo-600 hover:underline font-medium"
-            >
-              Clear Filter
-            </button>
-          )}
         </div>
 
-        <button
-          type="button"
-          onClick={handleToday}
-          className="text-[11px] font-semibold text-slate-600 hover:text-indigo-600 transition"
-        >
-          Today
-        </button>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            {selectedDate && (
+              <button
+                type="button"
+                onClick={() => onSelectDate(null)}
+                className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+              >
+                Clear Filter
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToday}
+            className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 transition"
+          >
+            Today
+          </button>
+        </div>
       </div>
     </div>
   );

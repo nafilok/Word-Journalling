@@ -55,14 +55,14 @@ export default function TagInput({
 
   return (
     <div
-      className={`flex flex-wrap items-center gap-1.5 px-2.5 py-2 border border-slate-300 rounded-lg bg-white focus-within:ring-2 focus-within:ring-indigo-500 focus-within:border-indigo-500 transition ${
-        disabled ? 'bg-slate-50 opacity-70' : ''
+      className={`flex flex-wrap items-center gap-1.5 px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800/70 focus-within:ring-2 focus-within:ring-indigo-500 focus-within:border-indigo-500 transition ${
+        disabled ? 'bg-slate-50 dark:bg-slate-800/40 opacity-70' : ''
       }`}
     >
       {tags.map((tag) => (
         <span
           key={tag}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-medium"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/80 text-xs font-medium"
         >
           <span>#{tag}</span>
           <button
@@ -70,7 +70,7 @@ export default function TagInput({
             disabled={disabled}
             onClick={() => handleRemoveTag(tag)}
             aria-label={`Remove tag ${tag}`}
-            className="text-indigo-500 hover:text-indigo-900 leading-none font-bold px-0.5"
+            className="text-indigo-500 dark:text-indigo-400 hover:text-indigo-900 dark:hover:text-indigo-100 leading-none font-bold px-0.5"
           >
             &times;
           </button>
@@ -89,7 +89,7 @@ export default function TagInput({
           }
         }}
         placeholder={tags.length >= 10 ? 'Tag limit reached (10)' : placeholder}
-        className="flex-1 min-w-[120px] text-xs text-slate-800 placeholder:text-slate-400 outline-none bg-transparent py-0.5"
+        className="flex-1 min-w-[120px] text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none bg-transparent py-0.5"
       />
     </div>
   );

@@ -20,20 +20,20 @@ function renderInlineTokens(tokens: InlineToken[], keyPrefix: string): ReactNode
         return (
           <code
             key={key}
-            className="px-1.5 py-0.5 rounded bg-slate-100 text-indigo-700 font-mono text-[0.85em] break-words"
+            className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 font-mono text-[0.85em] break-words"
           >
             {token.value}
           </code>
         );
       case 'bold_italic':
         return (
-          <strong key={key} className="font-semibold text-slate-900">
+          <strong key={key} className="font-semibold text-slate-900 dark:text-slate-100">
             <em className="italic">{renderInlineTokens(token.children, key)}</em>
           </strong>
         );
       case 'bold':
         return (
-          <strong key={key} className="font-semibold text-slate-900">
+          <strong key={key} className="font-semibold text-slate-900 dark:text-slate-100">
             {renderInlineTokens(token.children, key)}
           </strong>
         );
@@ -79,7 +79,7 @@ export default function MarkdownText({ content, className = '' }: MarkdownTextPr
               return (
                 <h1
                   key={key}
-                  className="text-lg font-bold text-slate-900 mt-3 first:mt-0 mb-1.5"
+                  className="text-lg font-bold text-slate-900 dark:text-slate-100 mt-3 first:mt-0 mb-1.5"
                 >
                   {children}
                 </h1>
@@ -89,7 +89,7 @@ export default function MarkdownText({ content, className = '' }: MarkdownTextPr
               return (
                 <h2
                   key={key}
-                  className="text-base font-bold text-slate-900 mt-3 first:mt-0 mb-1"
+                  className="text-base font-bold text-slate-900 dark:text-slate-100 mt-3 first:mt-0 mb-1"
                 >
                   {children}
                 </h2>
@@ -98,7 +98,7 @@ export default function MarkdownText({ content, className = '' }: MarkdownTextPr
             return (
               <h3
                 key={key}
-                className="text-sm font-bold text-slate-900 mt-2.5 first:mt-0 mb-1"
+                className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-2.5 first:mt-0 mb-1"
               >
                 {children}
               </h3>
@@ -108,7 +108,7 @@ export default function MarkdownText({ content, className = '' }: MarkdownTextPr
             return (
               <blockquote
                 key={key}
-                className="border-l-2 border-indigo-300 bg-indigo-50/50 pl-3 pr-2 py-1.5 my-2 first:mt-0 text-slate-600 italic rounded-r"
+                className="border-l-2 border-indigo-300 dark:border-indigo-400 bg-indigo-50/50 dark:bg-indigo-950/40 pl-3 pr-2 py-1.5 my-2 first:mt-0 text-slate-600 dark:text-slate-300 italic rounded-r"
               >
                 {renderLinesWithBreaks(block.lines, key)}
               </blockquote>

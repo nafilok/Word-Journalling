@@ -45,9 +45,9 @@ export default function WritingPrompts({
   };
 
   return (
-    <div className="bg-indigo-50/70 border border-indigo-100 rounded-lg p-3 space-y-2">
+    <div className="bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/60 rounded-lg p-3 space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
           ✨ Daily Prompt
         </span>
         <div className="flex items-center gap-1.5">
@@ -55,7 +55,7 @@ export default function WritingPrompts({
             type="button"
             disabled={disabled}
             onClick={handleShuffle}
-            className="text-[11px] font-medium text-slate-600 hover:text-indigo-700 px-2 py-0.5 rounded bg-white border border-slate-200 hover:border-indigo-200 transition disabled:opacity-50"
+            className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-200 dark:hover:border-indigo-700 transition disabled:opacity-50"
           >
             New prompt
           </button>
@@ -63,13 +63,13 @@ export default function WritingPrompts({
             type="button"
             disabled={disabled}
             onClick={() => onUsePrompt(currentPrompt)}
-            className="text-[11px] font-semibold text-white bg-indigo-600 hover:bg-indigo-700 px-2 py-0.5 rounded transition disabled:opacity-50"
+            className="text-[11px] font-semibold text-white bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-400 px-2 py-0.5 rounded transition disabled:opacity-50"
           >
             Use prompt
           </button>
         </div>
       </div>
-      <p className="text-xs text-slate-700 italic leading-relaxed">
+      <p className="text-xs text-slate-700 dark:text-slate-300 italic leading-relaxed">
         &ldquo;{currentPrompt}&rdquo;
       </p>
     </div>

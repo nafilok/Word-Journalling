@@ -15,28 +15,37 @@ export const MOOD_OPTIONS: readonly MoodOption[] = [
     id: 'happy',
     emoji: '😊',
     label: 'Happy',
-    color: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100',
-    activeColor: 'bg-emerald-600 text-white border-emerald-700 shadow-sm scale-[1.02]',
-    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    dotClass: 'bg-emerald-500',
+    color:
+      'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/70 dark:hover:bg-emerald-900/50',
+    activeColor:
+      'bg-emerald-600 text-white border-emerald-700 shadow-sm scale-[1.02] dark:bg-emerald-600 dark:text-white dark:border-emerald-500',
+    badgeClass:
+      'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70',
+    dotClass: 'bg-emerald-500 dark:bg-emerald-400',
   },
   {
     id: 'neutral',
     emoji: '😐',
     label: 'Neutral',
-    color: 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100',
-    activeColor: 'bg-amber-500 text-white border-amber-600 shadow-sm scale-[1.02]',
-    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
-    dotClass: 'bg-amber-500',
+    color:
+      'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70 dark:hover:bg-amber-900/50',
+    activeColor:
+      'bg-amber-500 text-white border-amber-600 shadow-sm scale-[1.02] dark:bg-amber-600 dark:text-white dark:border-amber-500',
+    badgeClass:
+      'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
+    dotClass: 'bg-amber-500 dark:bg-amber-400',
   },
   {
     id: 'sad',
     emoji: '😢',
     label: 'Sad',
-    color: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100',
-    activeColor: 'bg-rose-600 text-white border-rose-700 shadow-sm scale-[1.02]',
-    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
-    dotClass: 'bg-rose-500',
+    color:
+      'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/70 dark:hover:bg-rose-900/50',
+    activeColor:
+      'bg-rose-600 text-white border-rose-700 shadow-sm scale-[1.02] dark:bg-rose-600 dark:text-white dark:border-rose-500',
+    badgeClass:
+      'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70',
+    dotClass: 'bg-rose-500 dark:bg-rose-400',
   },
 ] as const;
 
