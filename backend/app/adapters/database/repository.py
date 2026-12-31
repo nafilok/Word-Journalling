@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any, List, Optional, Tuple, Union
 from uuid import UUID
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.adapters.database.models import JournalEntryModel, UserModel
@@ -26,6 +27,13 @@ class UserRepository:
     def get_by_username(self, username: str) -> Optional[UserModel]:
         return self.db.query(UserModel).filter(UserModel.username == username).first()
 
+    def get_by_username_ci(self, username: str) -> Optional[UserModel]:
+        return (
+            self.db.query(UserModel)
+            .filter(func.lower(UserModel.username) == username.lower())
+            .first()
+        )
+
     def get_by_id(self, user_id: Union[UUID, str]) -> Optional[UserModel]:
         return self.db.query(UserModel).filter(UserModel.id == _coerce_uuid(user_id)).first()
 
@@ -39,6 +47,17 @@ class UserRepository:
         self.db.commit()
         self.db.refresh(user_db)
         return user_db
+
+    def update_username(
+        self, user_id: Union[UUID, str], username: str
+    ) -> Optional[UserModel]:
+        user = self.get_by_id(user_id)
+        if not user:
+            return None
+        user.username = username
+        self.db.commit()
+        self.db.refresh(user)
+        return user
 
     def update_password_hash(self, user_id: Union[UUID, str], password_hash: str) -> None:
         self.db.query(UserModel).filter(UserModel.id == _coerce_uuid(user_id)).update(
@@ -249,10 +268,14 @@ class JournalRepository:
         user_id: Union[UUID, str],
         start_utc: datetime,
         end_utc: datetime,
-    ) -> List[Tuple[datetime, Optional[str]]]:
-        """Fetch (created_at, emoji) tuples within [start_utc, end_utc) ordered oldest-first."""
+    ) -> List[Tuple[datetime, Optional[str], int]]:
+        """Fetch (created_at, emoji, word_count) tuples within [start_utc, end_utc) ordered oldest-first."""
         rows = (
-            self.db.query(JournalEntryModel.created_at, JournalEntryModel.emoji)
+            self.db.query(
+                JournalEntryModel.created_at,
+                JournalEntryModel.emoji,
+                JournalEntryModel.word_count,
+            )
             .filter(
                 JournalEntryModel.user_id == _coerce_uuid(user_id),
                 JournalEntryModel.created_at >= start_utc,
@@ -261,4 +284,4 @@ class JournalRepository:
             .order_by(JournalEntryModel.created_at.asc(), JournalEntryModel.id.asc())
             .all()
         )
-        return [(row[0], row[1]) for row in rows if row[0] is not None]
+        return [(row[0], row[1], row[2] or 0) for row in rows if row[0] is not None]

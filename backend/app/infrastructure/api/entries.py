@@ -160,6 +160,7 @@ class TagsListResponse(BaseModel):
 
 class CalendarDaySummaryResponse(BaseModel):
     count: int
+    word_count: int = 0
     dominant_emoji: EmojiLiteral
     emojis: MoodCountsResponse
 
@@ -360,7 +361,7 @@ def get_my_calendar(
     rows = journal_repo.get_user_entries_in_range(current_user.id, start_utc, end_utc)
 
     day_buckets: dict[str, dict[str, Any]] = {}
-    for order_idx, (created_at, raw_emoji) in enumerate(rows):
+    for order_idx, (created_at, raw_emoji, word_count) in enumerate(rows):
         local_day = to_local_date(created_at, user_tz)
         if local_day.year != year or local_day.month != month:
             continue
@@ -370,6 +371,7 @@ def get_my_calendar(
         if bucket is None:
             bucket = {
                 "count": 0,
+                "word_count": 0,
                 "emojis": {"happy": 0, "neutral": 0, "sad": 0},
                 "last_seen": {"happy": -1, "neutral": -1, "sad": -1},
             }
@@ -377,6 +379,7 @@ def get_my_calendar(
 
         mood_key = raw_emoji if raw_emoji in VALID_EMOJIS else "happy"
         bucket["count"] += 1
+        bucket["word_count"] += word_count
         bucket["emojis"][mood_key] += 1
         bucket["last_seen"][mood_key] = order_idx
 
@@ -389,6 +392,7 @@ def get_my_calendar(
         )
         days_response[day_key] = CalendarDaySummaryResponse(
             count=bucket["count"],
+            word_count=bucket["word_count"],
             dominant_emoji=dominant,
             emojis=MoodCountsResponse(**bucket["emojis"]),
         )

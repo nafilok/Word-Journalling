@@ -54,6 +54,7 @@ export interface CalendarDaySummary {
   count: number;
   dominant_emoji: EmojiType;
   emojis: MoodCounts;
+  word_count?: number;
 }
 
 export interface JournalCalendarResponse {

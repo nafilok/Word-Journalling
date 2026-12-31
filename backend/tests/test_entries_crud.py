@@ -737,15 +737,30 @@ class TestEntriesApiEndToEnd(unittest.TestCase):
         self.assertEqual(set(cal["days"].keys()), {"2026-04-01", "2026-04-10", "2026-04-11"})
         self.assertEqual(
             cal["days"]["2026-04-01"],
-            {"count": 1, "dominant_emoji": "happy", "emojis": {"happy": 1, "neutral": 0, "sad": 0}},
+            {
+                "count": 1,
+                "word_count": 2,
+                "dominant_emoji": "happy",
+                "emojis": {"happy": 1, "neutral": 0, "sad": 0},
+            },
         )
         self.assertEqual(
             cal["days"]["2026-04-10"],
-            {"count": 3, "dominant_emoji": "sad", "emojis": {"happy": 1, "neutral": 0, "sad": 2}},
+            {
+                "count": 3,
+                "word_count": 12,
+                "dominant_emoji": "sad",
+                "emojis": {"happy": 1, "neutral": 0, "sad": 2},
+            },
         )
         self.assertEqual(
             cal["days"]["2026-04-11"],
-            {"count": 1, "dominant_emoji": "neutral", "emojis": {"happy": 0, "neutral": 1, "sad": 0}},
+            {
+                "count": 1,
+                "word_count": 3,
+                "dominant_emoji": "neutral",
+                "emojis": {"happy": 0, "neutral": 1, "sad": 0},
+            },
         )
 
         # 4. /api/entries/export (Markdown)

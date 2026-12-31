@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 .print-only {
   display: none;
@@ -10,9 +11,12 @@
   }
 
   html,
-  body {
+  body,
+  .dark,
+  .dark body {
     background: #ffffff !important;
     color: #0f172a !important;
+    color-scheme: light !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -32,11 +36,31 @@
     margin: 0 !important;
   }
 
-  .journal-entry-card {
+  .journal-entry-card,
+  .dark .journal-entry-card {
     break-inside: avoid;
     page-break-inside: avoid;
+    background: #ffffff !important;
+    color: #0f172a !important;
     box-shadow: none !important;
     border-color: #cbd5e1 !important;
     margin-bottom: 16px !important;
+  }
+
+  .dark .journal-entry-card h1,
+  .dark .journal-entry-card h2,
+  .dark .journal-entry-card h3,
+  .dark .journal-entry-card p,
+  .dark .journal-entry-card li,
+  .dark .journal-entry-card strong,
+  .dark .journal-entry-card time,
+  .dark .journal-entry-card span {
+    color: #0f172a !important;
+  }
+
+  .dark .journal-entry-card code,
+  .dark .journal-entry-card blockquote {
+    background: #f8fafc !important;
+    color: #1e293b !important;
   }
 }

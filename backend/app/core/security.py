@@ -24,8 +24,11 @@ pwd_context = CryptContext(
 
 
 def hash_password(password: str) -> str:
-    """Mengubah plain-text password menjadi hash terenkripsi."""
+    """Hash a plain-text password with bcrypt (10 rounds)."""
     return pwd_context.hash(password)
+
+
+get_password_hash = hash_password
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
