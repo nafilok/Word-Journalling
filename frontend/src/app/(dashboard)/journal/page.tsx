@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { apiFetch } from '@/lib/api';
+import { ApiError, apiFetch, isAbortError } from '@/lib/api';
 import { JournalEntry, JournalCreatePayload, JournalStats } from '@/types/journal';
 import JournalCalendar from '@/components/journal/JournalCalendar';
 
@@ -29,42 +29,68 @@ export default function JournalDashboardPage() {
   useEffect(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     if (!token) {
-      router.push('/login');
+      router.replace('/login');
       return;
     }
 
-    loadJournalEntries();
+    const controller = new AbortController();
+
+    const loadInitialJournalData = async () => {
+      try {
+        // Mengambil entri jurnal & statistik streak secara bersamaan
+        const [entriesData, statsData] = await Promise.all([
+          apiFetch<JournalEntry[]>('/api/entries', { signal: controller.signal }),
+          apiFetch<JournalStats>('/api/entries/stats', { signal: controller.signal }).catch(
+            (statsErr: unknown) => {
+              if (
+                isAbortError(statsErr) ||
+                controller.signal.aborted ||
+                (statsErr instanceof ApiError && statsErr.status === 401)
+              ) {
+                throw statsErr;
+              }
+              return null;
+            }
+          ),
+        ]);
+
+        if (controller.signal.aborted) return;
+        setEntries(entriesData);
+        if (statsData) setStats(statsData);
+      } catch (err: unknown) {
+        if (isAbortError(err) || controller.signal.aborted) {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 401) {
+          localStorage.removeItem('token');
+          router.replace('/login');
+        } else {
+          setError(err instanceof Error ? err.message : 'Gagal memuat data jurnal.');
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    void loadInitialJournalData();
+
+    return () => {
+      controller.abort();
+    };
   }, [router]);
 
   const fetchStats = async () => {
     try {
       const statsData = await apiFetch<JournalStats>('/api/entries/stats');
       setStats(statsData);
-    } catch {
-      // Silently ignore stats error fallback
-    }
-  };
-
-  const loadJournalEntries = async () => {
-    setIsLoading(true);
-    setError('');
-    try {
-      // Mengambil entri jurnal & statistik streak secara bersamaan
-      const [entriesData, statsData] = await Promise.all([
-        apiFetch<JournalEntry[]>('/api/entries'),
-        apiFetch<JournalStats>('/api/entries/stats').catch(() => null),
-      ]);
-      setEntries(entriesData);
-      if (statsData) setStats(statsData);
-    } catch (err: any) {
-      if (err.message && err.message.includes('401')) {
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
         localStorage.removeItem('token');
-        router.push('/login');
-      } else {
-        setError(err.message || 'Gagal memuat data jurnal.');
+        router.replace('/login');
       }
-    } finally {
-      setIsLoading(false);
+      // Silently ignore non-auth stats error fallback
     }
   };
 
@@ -87,9 +113,14 @@ export default function JournalDashboardPage() {
       setEntries((prev) => [newEntry, ...prev]);
       setContent('');
       setSelectedEmoji('happy');
-      fetchStats();
-    } catch (err: any) {
-      setError(err.message || 'Gagal menyimpan jurnal.');
+      void fetchStats();
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        localStorage.removeItem('token');
+        router.replace('/login');
+      } else {
+        setError(err instanceof Error ? err.message : 'Gagal menyimpan jurnal.');
+      }
     } finally {
       setIsSubmitting(false);
     }

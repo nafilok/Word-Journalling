@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, EmailStr
@@ -7,7 +8,15 @@ from uuid import UUID
 
 from app.adapters.database.session import get_db
 from app.adapters.database.repository import UserRepository
-from app.core.security import hash_password, verify_password, create_access_token, decode_access_token
+from app.core.security import (
+    hash_password,
+    verify_password,
+    needs_password_rehash,
+    create_access_token,
+    decode_access_token,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -46,30 +55,30 @@ def get_current_user(
     """
     Middleware/Dependency untuk memverifikasi token pada endpoint tertutup.
     """
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Token tidak valid atau telah kadaluwarsa.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
     payload = decode_access_token(token)
     if not payload:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token tidak valid atau telah kadaluwarsa.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise credentials_exception
     
     user_id = payload.get("sub")
     if not user_id or not isinstance(user_id, str):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token tidak valid atau telah kadaluwarsa.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise credentials_exception
+
+    try:
+        parsed_user_id = UUID(user_id)
+    except ValueError:
+        raise credentials_exception
     
     user_repo = UserRepository(db)
-    user = user_repo.get_by_id(user_id)
+    user = user_repo.get_by_id(parsed_user_id)
     
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, 
-            detail="Pengguna tidak ditemukan."
-        )
+        raise credentials_exception
     return UserResponse.model_validate(user)
 
 
@@ -108,18 +117,40 @@ def login(
     # 1. Normalisasi Email Input
     clean_email = request.email.strip().lower()
     
-    # 2. Cari User Berdasarkan Email
+    # 2. Cari User Berdasarkan Email & salin field yang dibutuhkan sebelum melepas transaksi DB
     user = user_repo.get_by_email(clean_email)
+    user_id = user.id if user else None
+    stored_password_hash = user.password_hash if user else None
+
+    # Akhiri transaksi baca & kembalikan koneksi ke pool sebelum CPU-bound bcrypt berjalan
+    db.rollback()
     
     # 3. Verifikasi Keberadaan User & Kebenaran Password
-    if not user or not verify_password(request.password, user.password_hash):
+    if not user_id or not stored_password_hash or not verify_password(request.password, stored_password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Email atau password salah."
         )
+
+    # 4. Progressive rehash (best-effort): turunkan hash legacy >10 rounds ke 10 rounds
+    # agar login berikutnya ~4x lebih cepat tanpa pernah menggagalkan login saat ini.
+    if needs_password_rehash(stored_password_hash):
+        try:
+            upgraded_hash = hash_password(request.password)
+            user_repo.update_password_hash(user_id, upgraded_hash)
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            logger.warning(
+                "Progressive password rehash skipped due to database error for user %s",
+                user_id,
+                exc_info=True,
+            )
     
-    # 4. Generate Access Token (Konversi UUID user.id ke string)
-    access_token = create_access_token(subject=str(user.id))
+    # 5. Generate Access Token (Konversi UUID user_id ke string)
+    access_token = create_access_token(subject=str(user_id))
     return TokenResponse(access_token=access_token)
 
 

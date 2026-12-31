@@ -1,40 +1,96 @@
-'use client'; 
+'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, isAbortError, warmUpBackend } from '@/lib/api';
 import { UserResponse } from '@/types/auth';
 
 export default function RegisterPage() {
-    const router = useRouter();
-    const [username, setUsername] = useState('');
-    const [email, setEmail] = useState('');
-    const [password, setPassword] = useState('');
-    const [error, setError] = useState('');
-    const [isLoading, setIsLoading] = useState(false);
+  const router = useRouter();
+  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setIsLoading(true);
-        setError('');
+  const isSubmittingRef = useRef(false);
+  const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-        try {
-            await apiFetch<UserResponse>('/api/auth/register', {
-                method: 'POST',
-                body: JSON.stringify({ username, email, password }),
-            });
+  useEffect(() => {
+    void warmUpBackend();
+    router.prefetch('/login');
 
-            // Setelah berhasil daftar, arahkan pengguna ke login
-            router.push('/login');
-        } catch (err: any) {
-            setError(err.message || 'Pendaftaran gagal.');
-        } finally {
-            setIsLoading(false);
-        }
+    return () => {
+      if (slowTimerRef.current) {
+        clearTimeout(slowTimerRef.current);
+        slowTimerRef.current = null;
+      }
+      abortControllerRef.current?.abort();
     };
+  }, [router]);
 
-    return (
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmittingRef.current) return;
+
+    isSubmittingRef.current = true;
+    setIsLoading(true);
+    setError('');
+    setStatusMessage('');
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    if (slowTimerRef.current) {
+      clearTimeout(slowTimerRef.current);
+    }
+    slowTimerRef.current = setTimeout(() => {
+      setStatusMessage('Menghubungkan ke server, mohon tunggu...');
+    }, 3_000);
+
+    try {
+      await apiFetch<UserResponse>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({ username, email, password }),
+        skipAuth: true,
+        timeoutMs: 25_000,
+        signal: controller.signal,
+      });
+
+      if (slowTimerRef.current) {
+        clearTimeout(slowTimerRef.current);
+        slowTimerRef.current = null;
+      }
+
+      setStatusMessage('Pendaftaran berhasil, mengalihkan ke halaman masuk...');
+
+      // Setelah berhasil daftar, arahkan pengguna ke login
+      router.push('/login');
+    } catch (err: unknown) {
+      if (slowTimerRef.current) {
+        clearTimeout(slowTimerRef.current);
+        slowTimerRef.current = null;
+      }
+
+      if (isAbortError(err) || controller.signal.aborted) {
+        return;
+      }
+
+      setStatusMessage('');
+      setError(err instanceof Error ? err.message : 'Pendaftaran gagal.');
+      isSubmittingRef.current = false;
+      setIsLoading(false);
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+    }
+  };
+
+  return (
     <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
       <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 border border-slate-100">
         <div className="flex justify-center mb-3">
@@ -53,6 +109,16 @@ export default function RegisterPage() {
           </div>
         )}
 
+        {isLoading && statusMessage && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-indigo-50 text-indigo-700 text-sm p-3 rounded-lg mb-4 border border-indigo-100"
+          >
+            {statusMessage}
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1">
@@ -61,9 +127,10 @@ export default function RegisterPage() {
             <input
               type="text"
               required
+              disabled={isLoading}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800"
+              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 disabled:bg-slate-50"
               placeholder="usernamekamu"
             />
           </div>
@@ -75,9 +142,10 @@ export default function RegisterPage() {
             <input
               type="email"
               required
+              disabled={isLoading}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800"
+              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 disabled:bg-slate-50"
               placeholder="nama@email.com"
             />
           </div>
@@ -89,9 +157,10 @@ export default function RegisterPage() {
             <input
               type="password"
               required
+              disabled={isLoading}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800"
+              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition text-slate-800 disabled:bg-slate-50"
               placeholder="••••••••"
             />
           </div>

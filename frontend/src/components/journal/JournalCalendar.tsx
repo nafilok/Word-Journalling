@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 
 interface JournalCalendarProps {
   entryDates: Set<string>; // Tanggal dalam format YYYY-MM-DD
@@ -19,14 +19,17 @@ export default function JournalCalendar({
   selectedDate,
   onSelectDate,
 }: JournalCalendarProps) {
-  const [currentDate, setCurrentDate] = useState(() => new Date());
+  const [currentDate, setCurrentDate] = useState(() =>
+    selectedDate ? new Date(selectedDate + 'T00:00:00') : new Date()
+  );
+  const [prevSelectedDate, setPrevSelectedDate] = useState<string | null>(selectedDate);
 
-  useEffect(() => {
+  if (selectedDate !== prevSelectedDate) {
+    setPrevSelectedDate(selectedDate);
     if (selectedDate) {
-      const d = new Date(selectedDate + 'T00:00:00');
-      setCurrentDate(d);
+      setCurrentDate(new Date(selectedDate + 'T00:00:00'));
     }
-  }, [selectedDate]);
+  }
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();

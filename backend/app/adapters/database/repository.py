@@ -1,5 +1,6 @@
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Union
+from uuid import UUID
 from sqlalchemy.orm import Session
 from app.adapters.database.models import UserModel, JournalEntryModel
 from app.core.entities import JournalEntryEntity
@@ -16,7 +17,7 @@ class UserRepository:
     def get_by_username(self, username: str) -> Optional[UserModel]:
         return self.db.query(UserModel).filter(UserModel.username == username).first()
 
-    def get_by_id(self, user_id: str) -> Optional[UserModel]:
+    def get_by_id(self, user_id: Union[UUID, str]) -> Optional[UserModel]:
         return self.db.query(UserModel).filter(UserModel.id == user_id).first()
 
     def create(self, username: str, email: str, password_hash: str) -> UserModel:
@@ -29,6 +30,12 @@ class UserRepository:
         self.db.commit()
         self.db.refresh(user_db)
         return user_db
+
+    def update_password_hash(self, user_id: Union[UUID, str], password_hash: str) -> None:
+        self.db.query(UserModel).filter(UserModel.id == user_id).update(
+            {"password_hash": password_hash}
+        )
+        self.db.commit()
 
 class JournalRepository:
     """Repository untuk mengisolasi query database pada tabel 'entries'."""
